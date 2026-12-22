@@ -4,6 +4,7 @@
 //! 驿呈 v2：解构（意义单元）→ 重构（工作台上下文）→ 锚定段封存（会话链）
 //! 文件：memory/units.jsonl、memory/segments.jsonl（只追加 / 封存时改 sealed 标记）
 use serde::{Deserialize, Serialize};
+pub mod toolcatalog;
 use std::io::Write;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
