@@ -101,10 +101,12 @@ export function apply(ctx, config = {}) {
       const ctxText = JSON.parse(out || "{}")?.ctx || "";
       if (ctxText) {
         const sys = msgs.filter((m) => m?.role === "system");
-        const lastUser = msgs[msgs.length - 1];
+        const keepRecent = Math.max(0, Number(config.keepRecent ?? 4));
+        let tail = msgs.slice(Math.max(0, msgs.length - keepRecent)).filter((m) => m?.role !== "system");
+        if (!tail.length) tail = [{ role: "user", content: raw }];
         options.messages = [...sys,
           { role: "user", content: "【驿呈上下文】\n" + ctxText },
-          lastUser?.role === "user" ? lastUser : { role: "user", content: raw }];
+          ...tail];
       }
       govLog("call chain=" + sid + " ctxlen=" + ctxText.length);
     } catch (e) { govLog("error " + String(e).slice(0, 160)); }

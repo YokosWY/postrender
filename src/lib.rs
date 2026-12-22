@@ -680,6 +680,10 @@ pub fn reconstruct_incremental(chain_id: &str, user: &str, round: u64) -> String
     } else { st.unwrap() };
     let mut out = cur.prefix.clone();
     out.push_str(&build_tail(chain_id, user, cur.units_at));
+    let budget: usize = std::env::var("POSTRENDER_CTX_BUDGET").ok().and_then(|s| s.parse().ok()).unwrap_or(2000);
+    if out.chars().count() > budget {
+        out = out.chars().take(budget).collect();
+    }
     out
 }
 
