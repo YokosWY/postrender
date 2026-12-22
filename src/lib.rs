@@ -248,9 +248,37 @@ pub fn deconstruct_rule(round: u64, user: &str, answer: &str) -> Vec<Unit> {
     out
 }
 
+fn file_stamp(p: &std::path::Path) -> (u64, u64) {
+    match std::fs::metadata(p) {
+        Ok(m) => {
+            let t = m.modified().ok().and_then(|x| x.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos() as u64).unwrap_or(0);
+            (t, m.len())
+        }
+        Err(_) => (0, 0),
+    }
+}
+fn units_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, ((u64, u64), Vec<Unit>)>> {
+    static C: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, ((u64, u64), Vec<Unit>)>>> = std::sync::OnceLock::new();
+    C.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+fn segments_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, ((u64, u64), Vec<SegmentCard>)>> {
+    static C: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, ((u64, u64), Vec<SegmentCard>)>>> = std::sync::OnceLock::new();
+    C.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// 带 mtime+size 缓存的读取（同一文件未变时不重读/重解析）。
 pub fn load_units(chain_id: &str) -> Vec<Unit> {
-    let s = std::fs::read_to_string(mem_path(chain_id, "units.jsonl")).unwrap_or_default();
-    s.lines().filter_map(|l| serde_json::from_str::<Unit>(l).ok()).collect()
+    let p = mem_path(chain_id, "units.jsonl");
+    let st = file_stamp(&p);
+    if st.1 > 0 {
+        if let Ok(m) = units_cache().lock() {
+            if let Some((s0, v)) = m.get(chain_id) { if *s0 == st { return v.clone(); } }
+        }
+    }
+    let s = std::fs::read_to_string(&p).unwrap_or_default();
+    let v: Vec<Unit> = s.lines().filter_map(|l| serde_json::from_str::<Unit>(l).ok()).collect();
+    if let Ok(mut m) = units_cache().lock() { m.insert(chain_id.to_string(), (st, v.clone())); }
+    v
 }
 
 fn save_units(chain_id: &str, units: &[Unit]) {
@@ -285,8 +313,17 @@ pub fn append_units(chain_id: &str, new_units: &[Unit]) {
 }
 
 pub fn load_segments(chain_id: &str) -> Vec<SegmentCard> {
-    let s = std::fs::read_to_string(mem_path(chain_id, "segments.jsonl")).unwrap_or_default();
-    s.lines().filter_map(|l| serde_json::from_str::<SegmentCard>(l).ok()).collect()
+    let p = mem_path(chain_id, "segments.jsonl");
+    let st = file_stamp(&p);
+    if st.1 > 0 {
+        if let Ok(m) = segments_cache().lock() {
+            if let Some((s0, v)) = m.get(chain_id) { if *s0 == st { return v.clone(); } }
+        }
+    }
+    let s = std::fs::read_to_string(&p).unwrap_or_default();
+    let v: Vec<SegmentCard> = s.lines().filter_map(|l| serde_json::from_str::<SegmentCard>(l).ok()).collect();
+    if let Ok(mut m) = segments_cache().lock() { m.insert(chain_id.to_string(), (st, v.clone())); }
+    v
 }
 
 fn append_segment(chain_id: &str, card: &SegmentCard) {
