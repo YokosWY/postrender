@@ -682,3 +682,61 @@ pub fn reconstruct_incremental(chain_id: &str, user: &str, round: u64) -> String
     out.push_str(&build_tail(chain_id, user, cur.units_at));
     out
 }
+
+
+/// 窗口折叠：把 messages 里最老的会话折叠成「锚点块 + 段卡 + 最近消息」。
+/// 返回 (折叠后的 messages, 折叠前估算 tokens, 折叠后估算 tokens)。
+pub fn fold_messages(chain_id: &str, messages: &[serde_json::Value], keep_recent: usize) -> (Vec<serde_json::Value>, usize, usize) {
+    let text_all = |ms: &[serde_json::Value]| -> String {
+        ms.iter().filter_map(|m| m["content"].as_str()).collect::<Vec<_>>().join("
+")
+    };
+    let before = estimate_tokens(&text_all(messages));
+    let n = messages.len();
+    let keep = keep_recent.min(n);
+    let fold_n = n - keep;
+    if fold_n < 2 { return (messages.to_vec(), before, before); }
+    let head = &messages[..fold_n];
+    let mut i = 0usize;
+    let mut round = 0u64;
+    while i < head.len() {
+        let u = head[i]["content"].as_str().unwrap_or("");
+        let a = if i + 1 < head.len() && head[i + 1]["role"].as_str() == Some("assistant") {
+            head[i + 1]["content"].as_str().unwrap_or("")
+        } else { "" };
+        if !u.trim().is_empty() || !a.trim().is_empty() {
+            round += 1;
+            let units = deconstruct_rule(round, u, a);
+            append_units(chain_id, &units);
+        }
+        i += if head.get(i + 1).map(|m| m["role"].as_str() == Some("assistant")).unwrap_or(false) { 2 } else { 1 };
+    }
+    let _ = maybe_seal(chain_id, 1);
+    let units = load_units(chain_id);
+    let anchors: Vec<Unit> = units.iter().filter(|u| alive(u) && is_anchor(u)).cloned().collect();
+    let segs = load_segments(chain_id);
+    let mut out: Vec<serde_json::Value> = Vec::new();
+    if !anchors.is_empty() {
+        let mut txt = String::from("【驿呈锚点（逐字）】
+");
+        for u in anchors.iter().take(40) {
+            txt.push_str(&format!("- [{}] {}
+", u.kind, u.text.chars().take(300).collect::<String>()));
+        }
+        out.push(serde_json::json!({"role": "user", "content": txt}));
+    }
+    if !segs.is_empty() {
+        let mut txt = String::from("【段卡（会话链）】
+");
+        for c in segs.iter().rev().take(20) {
+            txt.push_str(&format!("- {} (round {}-{}): {} [{}]
+", c.seg_id, c.from_round, c.to_round,
+                c.topic.chars().take(120).collect::<String>(),
+                c.keywords.iter().take(6).cloned().collect::<Vec<_>>().join(",")));
+        }
+        out.push(serde_json::json!({"role": "user", "content": txt}));
+    }
+    out.extend_from_slice(&messages[fold_n..]);
+    let after = estimate_tokens(&text_all(&out));
+    (out, before, after)
+}

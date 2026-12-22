@@ -37,3 +37,33 @@
 ## 状态
 
 v0.1.0（骨架 + 上下文治理实现）。
+
+## 快速开始（独立运行，无宿主依赖）
+
+```bash
+# 构建（或下载 Release 单文件）
+cargo build --release
+# HTTP 服务（默认 127.0.0.1:8138）
+postrender serve 127.0.0.1:8138
+# MCP stdio（Claude Code / Cursor / Codex 等直接接入）
+postrender mcp
+# 初始化提示（打印数据根与命令）
+postrender init
+```
+
+MCP 配置（如 Claude Code）：
+
+```json
+{ "mcpServers": { "postrender": { "command": "postrender", "args": ["mcp"] } } }
+```
+
+- 本地默认运行：无 LLM 也能用规则解构；可接任意 OpenAI 兼容模型做解构；
+- embedding 可选（`POSTRENDER_EMBED_URL` 指向 Ollama 等）；不配则本地哈希向量；
+- 数据根：`POSTRENDER_ROOT`（默认 `./out/render`）。
+
+## API
+
+- `GET /health`
+- `POST /render` `{chain, query, ingest_user?, ingest_answer?}` → 工作台上下文
+- `POST /fold` `{chain, messages, keep_recent?}` → 折叠后的消息 + 前后 token
+- `POST /search` `{chain, query, k?}` / `POST /expand` `{chain, id}`
