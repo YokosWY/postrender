@@ -654,6 +654,16 @@ pub fn build_tail(chain_id: &str, user: &str, from: usize) -> String {
 ", id, sc, topic.chars().take(80).collect::<String>()));
         }
     }
+    if let Some((id, _, sc)) = rel.first() {
+        if *sc > 0.5 {
+            if let Some(txt) = expand_segment(chain_id, id) {
+                s.push_str("### 相关段原文（auto-expand）
+");
+                s.push_str(&txt.chars().take(600).collect::<String>());
+                s.push('\n');
+            }
+        }
+    }
     s
 }
 
@@ -682,7 +692,18 @@ pub fn reconstruct_incremental(chain_id: &str, user: &str, round: u64) -> String
     out.push_str(&build_tail(chain_id, user, cur.units_at));
     let budget: usize = std::env::var("POSTRENDER_CTX_BUDGET").ok().and_then(|s| s.parse().ok()).unwrap_or(2000);
     if out.chars().count() > budget {
-        out = out.chars().take(budget).collect();
+        // 软预算：锚点永远保留（不截断）；其余行按优先级顺序装填，装不下的整行跳过、绝不从中间切。
+        let (anch, rest) = match out.find("### 历史段") {
+            Some(i) => (out[..i].to_string(), out[i..].to_string()),
+            None => (out.clone(), String::new()),
+        };
+        let mut acc = anch;
+        for line in rest.lines() {
+            if acc.chars().count() + line.chars().count() + 1 > budget { continue; }
+            acc.push_str(line);
+            acc.push('\n');
+        }
+        out = acc;
     }
     out
 }
@@ -743,4 +764,16 @@ pub fn fold_messages(chain_id: &str, messages: &[serde_json::Value], keep_recent
     out.extend_from_slice(&messages[fold_n..]);
     let after = estimate_tokens(&text_all(&out));
     (out, before, after)
+}
+
+
+/// 注入质量探针：检查 ctx 是否带齐 constraint/open 锚点（在线监控）。
+pub fn probe(chain_id: &str, ctx: &str) -> serde_json::Value {
+    let units = load_units(chain_id);
+    let anchors: Vec<&Unit> = units.iter().filter(|u| alive(u) && (u.kind == "constraint" || u.kind == "open")).collect();
+    let mut missing: Vec<String> = Vec::new();
+    for u in &anchors {
+        if !ctx.contains(u.text.trim()) { missing.push(u.text.chars().take(80).collect::<String>()); }
+    }
+    serde_json::json!({"anchors": anchors.len(), "missing": missing.len(), "ok": missing.is_empty(), "missing_texts": missing})
 }

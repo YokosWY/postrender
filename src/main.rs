@@ -64,6 +64,14 @@ fn expand_json(v: &Value) -> Value {
     }
 }
 
+fn probe_json(v: &Value) -> Value {
+    let chain = v["chain"].as_str().unwrap_or("");
+    let ctx = v["ctx"].as_str().unwrap_or("");
+    let mut r = postrender::probe(chain, ctx);
+    if let Some(o) = r.as_object_mut() { o.insert("ok".into(), serde_json::json!(true)); }
+    r
+}
+
 fn dispatch(method: &str, path: &str, body: &str) -> Value {
     let v: Value = serde_json::from_str(if body.trim().is_empty() { "{}" } else { body }).unwrap_or(json!({}));
     match (method, path) {
@@ -72,6 +80,7 @@ fn dispatch(method: &str, path: &str, body: &str) -> Value {
         ("POST", "/fold") => fold_json(&v),
         ("POST", "/search") => search_json(&v),
         ("POST", "/expand") => expand_json(&v),
+        ("POST", "/probe") => probe_json(&v),
         _ => json!({"ok": false, "error": "not found"}),
     }
 }
