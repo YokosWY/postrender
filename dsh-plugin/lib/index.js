@@ -116,24 +116,34 @@ export function apply(ctx, config = {}) {
       const llm = target?.llm;
       if (!llm || typeof llm.stream !== "function") return;
       if (llm.__postrenderWrapped) { wrapped = true; return; }
-      const orig = llm.stream.bind(llm);
-      llm.stream = function (options, ...rest) {
-        try {
-          const purpose = options?.purpose;
-          if (purpose !== "compaction" && purpose !== "session-title" && options?.__postrenderRewritten !== true) {
-            const ctxText = buildContextFor(options);
-            if (ctxText) {
-              const newOpts = { ...options, messages: buildMessages(options, ctxText), __postrenderRewritten: true };
-              govLog("wrap chain=" + String(options?.sessionId ?? "") + " ctxlen=" + ctxText.length);
-              return orig(newOpts, ...rest);
+      // 实例 + 原型都打补丁（ctx.llm 可能每次返回不同的绑定代理，实例属性会丢）
+      const proto = Object.getPrototypeOf(llm);
+      const targets = [llm];
+      if (proto && typeof proto.stream === "function") targets.push(proto);
+      let patched = 0;
+      for (const t of targets) {
+        if (!t || typeof t.stream !== "function") continue;
+        if (t.__postrenderWrapped) continue;
+        const orig = t.stream;
+        t.stream = function (options, ...rest) {
+          try {
+            const purpose = options?.purpose;
+            if (purpose !== "compaction" && purpose !== "session-title" && options?.__postrenderRewritten !== true) {
+              const ctxText = buildContextFor(options);
+              if (ctxText) {
+                const newOpts = { ...options, messages: buildMessages(options, ctxText), __postrenderRewritten: true };
+                govLog("wrap chain=" + String(options?.sessionId ?? "") + " ctxlen=" + ctxText.length);
+                return orig.call(this, newOpts, ...rest);
+              }
             }
-          }
-        } catch (e) { govLog("wrap error " + String(e).slice(0, 160)); }
-        return orig(options, ...rest);
-      };
-      llm.__postrenderWrapped = true;
-      wrapped = true;
-      govLog("llm.stream wrapped ok");
+          } catch (e) { govLog("wrap error " + String(e).slice(0, 160)); }
+          return orig.call(this, options, ...rest);
+        };
+        try { Object.defineProperty(t, "__postrenderWrapped", { value: true, configurable: true }); } catch {}
+        patched++;
+      }
+      wrapped = patched > 0;
+      govLog("llm.stream wrapped ok targets=" + patched + " hasProto=" + !!(proto && proto.stream));
     } catch (e) { govLog("wrap install error " + String(e).slice(0, 160)); }
   }
   try {
