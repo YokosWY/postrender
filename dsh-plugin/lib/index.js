@@ -2,8 +2,9 @@
  * @local/dsh-postrender — 驿呈（postrender）DSH 插件。
  * 上下文治理：① 注入改写（工作台） ② 窗口折叠（compaction 接管）。不依赖任何编排器。
  *
- * 注意：DSH 的 llm/stream options 是 deep-frozen 的，不能就地改 messages；
- * 注入通过包装 ctx.llm.stream（构造新 options 对象）完成，compaction 用 llm/stream 钩子返回流。
+ * DSH 的 llm/stream options 是 deep-frozen 的，不能就地改 messages；
+ * 注入通过包装 llm 服务（cordis inject ["llm"]）构造新 options 对象完成；
+ * compaction 用 llm/stream 钩子返回 fold 流。
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -108,12 +109,13 @@ export function apply(ctx, config = {}) {
     return [...sys, { role: "user", content: "【驿呈上下文】\n" + ctxText }, ...tail];
   }
 
-  // ---- 注入：包装 llm.stream（options 冻结，必须构造新对象）----
+  // ---- 注入：包装 llm 服务的 stream（需 cordis inject ["llm"]）----
   let wrapped = false;
-  const tryWrap = () => {
+  function installWrap(target) {
     try {
-      const llm = ctx.llm || (typeof ctx.get === "function" ? ctx.get("llm") : null);
-      if (!llm || typeof llm.stream !== "function" || llm.__postrenderWrapped) return llm && llm.__postrenderWrapped ? true : false;
+      const llm = target?.llm;
+      if (!llm || typeof llm.stream !== "function") return;
+      if (llm.__postrenderWrapped) { wrapped = true; return; }
       const orig = llm.stream.bind(llm);
       llm.stream = function (options, ...rest) {
         try {
@@ -132,12 +134,12 @@ export function apply(ctx, config = {}) {
       llm.__postrenderWrapped = true;
       wrapped = true;
       govLog("llm.stream wrapped ok");
-      return true;
-    } catch (e) { govLog("wrap install error " + String(e).slice(0, 160)); return false; }
-  };
-  if (!tryWrap()) {
-    // 可能 llm 服务稍后才就绪：hook 时再试
+    } catch (e) { govLog("wrap install error " + String(e).slice(0, 160)); }
   }
+  try {
+    if (typeof ctx.inject === "function") ctx.inject(["llm"], (inner) => installWrap(inner));
+    else installWrap(ctx);
+  } catch (e) { govLog("inject llm error " + String(e).slice(0, 160)); }
 
   const dispose = ctx.on("llm/stream", (options, next) => {
     try {
@@ -165,9 +167,6 @@ export function apply(ctx, config = {}) {
         }
         return next();
       }
-
-      // 正常请求：若 wrapper 未安装，尝试再装一次（失败就 next）
-      if (!wrapped) tryWrap();
     } catch (e) { govLog("error " + String(e).slice(0, 160)); }
     return next();
   });
