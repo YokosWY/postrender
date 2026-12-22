@@ -39,25 +39,33 @@ export function apply(ctx, config = {}) {
   };
 
   /** 同步调 postrender：发现文件优先 → 没服务就拉起并等就绪。 */
-  function callApi(apiPath, payload, timeoutMs) {
+  function spawnServe() {
+    if (!config.exec) return;
+    try { const c = spawn(String(config.exec), ["serve"], { cwd: config.cwd || undefined, detached: true, stdio: "ignore" }); c.unref(); } catch {}
+  }
+  function waitDisc() {
+    const sab = new Int32Array(new SharedArrayBuffer(4));
     let e = endpointNow();
-    if (!e) {
-      if (config.exec) {
-        try {
-          const c = spawn(String(config.exec), ["serve"], { cwd: config.cwd || undefined, detached: true, stdio: "ignore" });
-          c.unref();
-        } catch {}
+    for (let k = 0; k < 60 && !e; k++) { Atomics.wait(sab, 0, 0, 50); e = endpointNow(); }
+    return e;
+  }
+  function callApi(apiPath, payload, timeoutMs) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let e = endpointNow();
+      if (!e) { spawnServe(); e = waitDisc(); if (!e) { const sb = new Int32Array(new SharedArrayBuffer(4)); Atomics.wait(sb, 0, 0, 600); e = endpointNow(); } }
+      if (!e) return "";
+      const args = ["-s", "-m", String(Math.max(1, Math.round(timeoutMs / 1000))), "-H", "content-type: application/json"];
+      if (e.tok) args.push("-H", "Authorization: Bearer " + e.tok);
+      args.push("--noproxy", "*", "--data-binary", "@-", e.ep + apiPath);
+      const r = spawnSync("curl", args, { encoding: "utf8", input: JSON.stringify(payload), timeout: timeoutMs });
+      const out = r.stdout || "";
+      if (out.trim()) return out;
+      if (attempt === 0) {
+        spawnServe();
+        const sb2 = new Int32Array(new SharedArrayBuffer(4)); Atomics.wait(sb2, 0, 0, 800);
       }
-      const sab = new Int32Array(new SharedArrayBuffer(4));
-      for (let k = 0; k < 60 && !e; k++) { Atomics.wait(sab, 0, 0, 50); e = endpointNow(); }
     }
-    if (!e) return "";
-    const args = ["-s", "-m", String(Math.max(1, Math.round(timeoutMs / 1000))),
-      "-H", "content-type: application/json"];
-    if (e.tok) args.push("-H", "Authorization: Bearer " + e.tok);
-    args.push("--noproxy", "*", "--data-binary", "@-", e.ep + apiPath);
-    const r = spawnSync("curl", args, { encoding: "utf8", input: JSON.stringify(payload), timeout: timeoutMs });
-    return r.stdout || "";
+    return "";
   }
 
   const dispose = ctx.on("llm/stream", (options, next) => {
