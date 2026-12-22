@@ -1,6 +1,9 @@
 /**
  * @local/dsh-postrender — 驿呈（postrender）DSH 插件。
  * 上下文治理：① 注入改写（工作台） ② 窗口折叠（compaction 接管）。不依赖任何编排器。
+ *
+ * 注意：DSH 的 llm/stream options 是 deep-frozen 的，不能就地改 messages；
+ * 注入通过包装 ctx.llm.stream（构造新 options 对象）完成，compaction 用 llm/stream 钩子返回流。
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -37,8 +40,6 @@ export function apply(ctx, config = {}) {
     if (config.endpoint) return { ep: String(config.endpoint).replace(/\/+$/, ""), tok: "" };
     return null;
   };
-
-  /** 同步调 postrender：发现文件优先 → 没服务就拉起并等就绪。 */
   function spawnServe() {
     if (!config.exec) return;
     try { const c = spawn(String(config.exec), ["serve"], { cwd: config.cwd || undefined, detached: true, stdio: "ignore" }); c.unref(); } catch {}
@@ -60,17 +61,88 @@ export function apply(ctx, config = {}) {
       const r = spawnSync("curl", args, { encoding: "utf8", input: JSON.stringify(payload), timeout: timeoutMs });
       const out = r.stdout || "";
       if (out.trim()) return out;
-      if (attempt === 0) {
-        spawnServe();
-        const sb2 = new Int32Array(new SharedArrayBuffer(4)); Atomics.wait(sb2, 0, 0, 800);
-      }
+      if (attempt === 0) { spawnServe(); const sb2 = new Int32Array(new SharedArrayBuffer(4)); Atomics.wait(sb2, 0, 0, 800); }
     }
     return "";
+  }
+
+  /** 取会话当前 messages 的工作台上下文（失败返回空串）。 */
+  function buildContextFor(options) {
+    const raw = lastUserText(options?.messages);
+    if (!raw.trim()) return "";
+    const sid = String(options?.sessionId ?? "");
+    if (!sid) return "";
+    const msgs = Array.isArray(options.messages) ? options.messages : [];
+    let iu = "", ia = "";
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      if (msgs[i]?.role === "assistant") {
+        ia = typeof msgs[i].content === "string" ? msgs[i].content : JSON.stringify(msgs[i].content ?? "");
+        for (let k = i - 1; k >= 0; k--) { if (msgs[k]?.role === "user") { iu = lastUserText([msgs[k]]); break; } }
+        break;
+      }
+    }
+    const out = callApi("/render", { chain: sid, query: raw, ingest_user: iu, ingest_answer: ia }, 25000);
+    let ctxText = JSON.parse(out || "{}")?.ctx || "";
+    if (!ctxText) return "";
+    const probeCall = (ctx) => {
+      try { const pj = JSON.parse(callApi("/probe", { chain: sid, ctx, query: raw }, 8000) || "{}"); return pj.ok !== false; } catch { return true; }
+    };
+    if (!probeCall(ctxText)) {
+      govLog("probe fail -> retry budget 4000");
+      const out2 = callApi("/render", { chain: sid, query: raw, budget: 4000 }, 25000);
+      const c2 = JSON.parse(out2 || "{}")?.ctx || "";
+      if (c2 && probeCall(c2)) { ctxText = c2; govLog("probe relax ok"); }
+      else { govLog("probe fail twice -> fallback raw"); return ""; }
+    }
+    return ctxText;
+  }
+
+  /** 由 ctx 构造新 messages：system 保留 + 工作台 + 最近 keepRecent 条原文。 */
+  function buildMessages(options, ctxText) {
+    const msgs = Array.isArray(options.messages) ? options.messages : [];
+    const sys = msgs.filter((m) => m?.role === "system");
+    const keepRecent = Math.max(0, Number(config.keepRecent ?? 6));
+    let tail = msgs.slice(Math.max(0, msgs.length - keepRecent)).filter((m) => m?.role !== "system");
+    const raw = lastUserText(options?.messages);
+    if (!tail.length) tail = [{ role: "user", content: raw }];
+    return [...sys, { role: "user", content: "【驿呈上下文】\n" + ctxText }, ...tail];
+  }
+
+  // ---- 注入：包装 llm.stream（options 冻结，必须构造新对象）----
+  let wrapped = false;
+  const tryWrap = () => {
+    try {
+      const llm = ctx.llm || (typeof ctx.get === "function" ? ctx.get("llm") : null);
+      if (!llm || typeof llm.stream !== "function" || llm.__postrenderWrapped) return llm && llm.__postrenderWrapped ? true : false;
+      const orig = llm.stream.bind(llm);
+      llm.stream = function (options, ...rest) {
+        try {
+          const purpose = options?.purpose;
+          if (purpose !== "compaction" && purpose !== "session-title" && options?.__postrenderRewritten !== true) {
+            const ctxText = buildContextFor(options);
+            if (ctxText) {
+              const newOpts = { ...options, messages: buildMessages(options, ctxText), __postrenderRewritten: true };
+              govLog("wrap chain=" + String(options?.sessionId ?? "") + " ctxlen=" + ctxText.length);
+              return orig(newOpts, ...rest);
+            }
+          }
+        } catch (e) { govLog("wrap error " + String(e).slice(0, 160)); }
+        return orig(options, ...rest);
+      };
+      llm.__postrenderWrapped = true;
+      wrapped = true;
+      govLog("llm.stream wrapped ok");
+      return true;
+    } catch (e) { govLog("wrap install error " + String(e).slice(0, 160)); return false; }
+  };
+  if (!tryWrap()) {
+    // 可能 llm 服务稍后才就绪：hook 时再试
   }
 
   const dispose = ctx.on("llm/stream", (options, next) => {
     try {
       if (options?.purpose === "session-title") return next();
+      if (options?.__postrenderRewritten === true) return next();
       const sid = String(options?.sessionId ?? "");
       if (!sid) return next();
 
@@ -94,42 +166,8 @@ export function apply(ctx, config = {}) {
         return next();
       }
 
-      const raw = lastUserText(options?.messages);
-      if (!raw.trim()) return next();
-      const msgs = Array.isArray(options.messages) ? options.messages : [];
-      let iu = "", ia = "";
-      for (let i = msgs.length - 1; i >= 0; i--) {
-        if (msgs[i]?.role === "assistant") {
-          ia = typeof msgs[i].content === "string" ? msgs[i].content : JSON.stringify(msgs[i].content ?? "");
-          for (let k = i - 1; k >= 0; k--) { if (msgs[k]?.role === "user") { iu = lastUserText([msgs[k]]); break; } }
-          break;
-        }
-      }
-      const out = callApi("/render", { chain: sid, query: raw, ingest_user: iu, ingest_answer: ia }, 25000);
-      let ctxText = JSON.parse(out || "{}")?.ctx || "";
-      const probeCall = (ctx) => { try { const pj = JSON.parse(callApi("/probe", { chain: sid, ctx, query: raw }, 8000) || "{}"); return pj.ok !== false; } catch { return true; } };
-      if (ctxText && !probeCall(ctxText)) {
-        govLog("probe fail -> retry budget 4000");
-        const out2 = callApi("/render", { chain: sid, query: raw, budget: 4000 }, 25000);
-        const c2 = JSON.parse(out2 || "{}")?.ctx || "";
-        if (c2 && probeCall(c2)) { ctxText = c2; govLog("probe relax ok"); }
-        else { govLog("probe fail twice -> fallback raw"); ctxText = ""; }
-      }
-      if (ctxText) {
-        const probeOk = true;
-        if (probeOk) {
-        const sys = msgs.filter((m) => m?.role === "system");
-        const keepRecent = Math.max(0, Number(config.keepRecent ?? 6));
-        let tail = msgs.slice(Math.max(0, msgs.length - keepRecent)).filter((m) => m?.role !== "system");
-        if (!tail.length) tail = [{ role: "user", content: raw }];
-        const newMsgs = [...sys, { role: "user", content: "【驿呈上下文】\n" + ctxText }, ...tail];
-        try {
-          if (Array.isArray(options.messages)) options.messages.splice(0, options.messages.length, ...newMsgs);
-          else options.messages = newMsgs;
-        } catch (e2) { govLog("mutate fail " + String(e2).slice(0, 120)); }
-        } else { govLog("probe fallback raw messages"); }
-      }
-      govLog("call chain=" + sid + " ctxlen=" + ctxText.length);
+      // 正常请求：若 wrapper 未安装，尝试再装一次（失败就 next）
+      if (!wrapped) tryWrap();
     } catch (e) { govLog("error " + String(e).slice(0, 160)); }
     return next();
   });
