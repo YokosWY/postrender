@@ -122,9 +122,11 @@ export function apply(ctx, config = {}) {
         const keepRecent = Math.max(0, Number(config.keepRecent ?? 6));
         let tail = msgs.slice(Math.max(0, msgs.length - keepRecent)).filter((m) => m?.role !== "system");
         if (!tail.length) tail = [{ role: "user", content: raw }];
-        options.messages = [...sys,
-          { role: "user", content: "【驿呈上下文】\n" + ctxText },
-          ...tail];
+        const newMsgs = [...sys, { role: "user", content: "【驿呈上下文】\n" + ctxText }, ...tail];
+        try {
+          if (Array.isArray(options.messages)) options.messages.splice(0, options.messages.length, ...newMsgs);
+          else options.messages = newMsgs;
+        } catch (e2) { govLog("mutate fail " + String(e2).slice(0, 120)); }
         } else { govLog("probe fallback raw messages"); }
       }
       govLog("call chain=" + sid + " ctxlen=" + ctxText.length);
