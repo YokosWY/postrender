@@ -490,14 +490,23 @@ pub fn search_units(chain_id: &str, query: &str, k: usize) -> Vec<(String, Strin
     let cands: Vec<&Unit> = units.iter().filter(|u| alive(u)).collect();
     let docs: Vec<Vec<String>> = cands.iter().map(|u| kws(&u.text)).collect();
     let bm = bm25(&qk, &docs);
-    let mut hits: Vec<(f32, String, String)> = cands.iter().enumerate().map(|(i, u)| {
-        let cos = cosine(&qv, &u.vec);
+    let bmax = bm.iter().cloned().fold(0.0f64, |a, b| a.max(b)).max(1e-6);
+    // query 里的较长 alnum token（编号/口令等）作为 exact 命中特征
+    let qtok: Vec<String> = query.split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+        .filter(|s| s.len() >= 3).map(|s| s.to_ascii_lowercase()).collect();
+    // 多路召回：BM25 归一 + 余弦 + 关键词 + exact（数字/编号）
+    let mut scored: Vec<(f32, usize)> = cands.iter().enumerate().map(|(i, u)| {
+        let cos = cosine(&qv, &u.vec).max(0.0);
         let kw = u.keywords.iter().filter(|x| qk.iter().any(|q| *q == **x)).count() as f32;
-        (cos * 2.0 + kw + bm.get(i).copied().unwrap_or(0.0) as f32 * 0.5, u.id.clone(), u.text.clone())
-    }).filter(|(s, _, _)| *s > 0.0).collect();
-    hits.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-    hits.truncate(k);
-    hits.into_iter().map(|(s, id, t)| (id, t, s)).collect()
+        let b = ((bm.get(i).copied().unwrap_or(0.0)) / bmax) as f32;
+        let lower = u.text.to_ascii_lowercase();
+        let exact = if qtok.iter().any(|n| lower.contains(n.as_str())) { 1.0 } else { 0.0 };
+        let sc = 0.35 * b + 0.30 * cos + 0.15 * (kw / (1.0 + kw)) + 0.20 * exact;
+        (sc, i)
+    }).filter(|(sc, _)| *sc > 0.0).collect();
+    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    scored.truncate(k);
+    scored.into_iter().map(|(sc, i)| (cands[i].id.clone(), cands[i].text.clone(), sc)).collect()
 }
 
 /// 段卡检索：vec 余弦 + 关键词重合。
@@ -675,6 +684,17 @@ pub fn build_tail(chain_id: &str, user: &str, from: usize) -> String {
 ");
         s.push_str(&srel);
     }
+    // 事实索引（页表）：活跃非锚点单元一行一条（按重要性），让模型“知道有什么/可按 id expand”
+    let mut idx: Vec<&Unit> = units.iter().filter(|u| alive(u) && !is_anchor(u)).collect();
+    idx.sort_by(|a, b| b.importance.partial_cmp(&a.importance).unwrap_or(std::cmp::Ordering::Equal));
+    if !idx.is_empty() {
+        s.push_str("### 事实索引（按重要性；id 可 expand）
+");
+        for u in idx.iter().take(40) {
+            s.push_str(&format!("- [{}] {} (id={})
+", u.kind, u.text.chars().take(60).collect::<String>(), u.id));
+        }
+    }
     let rel = search_segments(chain_id, user, 3);
     if !rel.is_empty() {
         s.push_str("### 相关段（可 expand）
@@ -698,7 +718,7 @@ pub fn build_tail(chain_id: &str, user: &str, from: usize) -> String {
 }
 
 /// 增量版重构：稳定前缀跨轮不变（命中前缀缓存），只把增量放尾部；只在阈值/封存变化时重建前缀。
-pub fn reconstruct_incremental(chain_id: &str, user: &str, round: u64) -> String {
+pub fn reconstruct_incremental_with_budget(chain_id: &str, user: &str, round: u64, budget_override: Option<usize>) -> String {
     let units = load_units(chain_id);
     let segs = load_segments(chain_id);
     if units.is_empty() && segs.is_empty() { return String::new(); }
@@ -720,7 +740,7 @@ pub fn reconstruct_incremental(chain_id: &str, user: &str, round: u64) -> String
     } else { st.unwrap() };
     let mut out = cur.prefix.clone();
     out.push_str(&build_tail(chain_id, user, cur.units_at));
-    let budget: usize = std::env::var("POSTRENDER_CTX_BUDGET").ok().and_then(|s| s.parse().ok()).unwrap_or(2000);
+    let budget: usize = budget_override.or_else(|| std::env::var("POSTRENDER_CTX_BUDGET").ok().and_then(|s| s.parse().ok())).unwrap_or(2000);
     if out.chars().count() > budget {
         // 软预算：锚点永远保留（不截断）；其余行按优先级顺序装填，装不下的整行跳过、绝不从中间切。
         let (anch, rest) = match out.find("### 历史段") {
@@ -806,4 +826,24 @@ pub fn probe(chain_id: &str, ctx: &str) -> serde_json::Value {
         if !ctx.contains(u.text.trim()) { missing.push(u.text.chars().take(80).collect::<String>()); }
     }
     serde_json::json!({"anchors": anchors.len(), "missing": missing.len(), "ok": missing.is_empty(), "missing_texts": missing})
+}
+
+
+/// 探针 + 检索覆盖检查：锚点齐 + 检索最高分的相关单元内容出现在 ctx 中。
+pub fn probe_query(chain_id: &str, ctx: &str, query: &str) -> serde_json::Value {
+    let base = probe(chain_id, ctx);
+    let hits = search_units(chain_id, query, 3);
+    let (ret_score, ret_in) = match hits.first() {
+        Some((_, t, sc)) => (*sc, ctx.contains(&t.chars().take(40).collect::<String>())),
+        None => (0.0f32, true),
+    };
+    let ok = base["ok"].as_bool().unwrap_or(true) && ret_in;
+    serde_json::json!({
+        "anchors": base["anchors"], "missing": base["missing"], "missing_texts": base["missing_texts"],
+        "retrieval_score": ret_score, "retrieval_in": ret_in, "ok": ok
+    })
+}
+
+pub fn reconstruct_incremental(chain_id: &str, user: &str, round: u64) -> String {
+    reconstruct_incremental_with_budget(chain_id, user, round, None)
 }

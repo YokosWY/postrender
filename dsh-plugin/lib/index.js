@@ -106,15 +106,17 @@ export function apply(ctx, config = {}) {
         }
       }
       const out = callApi("/render", { chain: sid, query: raw, ingest_user: iu, ingest_answer: ia }, 25000);
-      const ctxText = JSON.parse(out || "{}")?.ctx || "";
+      let ctxText = JSON.parse(out || "{}")?.ctx || "";
+      const probeCall = (ctx) => { try { const pj = JSON.parse(callApi("/probe", { chain: sid, ctx, query: raw }, 8000) || "{}"); return pj.ok !== false; } catch { return true; } };
+      if (ctxText && !probeCall(ctxText)) {
+        govLog("probe fail -> retry budget 4000");
+        const out2 = callApi("/render", { chain: sid, query: raw, budget: 4000 }, 25000);
+        const c2 = JSON.parse(out2 || "{}")?.ctx || "";
+        if (c2 && probeCall(c2)) { ctxText = c2; govLog("probe relax ok"); }
+        else { govLog("probe fail twice -> fallback raw"); ctxText = ""; }
+      }
       if (ctxText) {
-        let probeOk = true;
-        try {
-          const pr = callApi("/probe", { chain: sid, ctx: ctxText }, 8000);
-          const pj = JSON.parse(pr || "{}");
-          probeOk = pj.ok !== false;
-          if (!probeOk) govLog("probe fail missing=" + String(pj.missing));
-        } catch {}
+        const probeOk = true;
         if (probeOk) {
         const sys = msgs.filter((m) => m?.role === "system");
         const keepRecent = Math.max(0, Number(config.keepRecent ?? 4));

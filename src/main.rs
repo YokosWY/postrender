@@ -31,7 +31,8 @@ fn render_json(v: &Value) -> Value {
         postrender::append_units(chain, &units);
     }
     let round = postrender::load_units(chain).len() as u64 + 1;
-    let ctx = postrender::reconstruct_incremental(chain, query, round);
+    let budget = v["budget"].as_u64().map(|x| x as usize);
+    let ctx = postrender::reconstruct_incremental_with_budget(chain, query, round, budget);
     json!({"ok": true, "ctx": ctx})
 }
 
@@ -67,9 +68,8 @@ fn expand_json(v: &Value) -> Value {
 fn probe_json(v: &Value) -> Value {
     let chain = v["chain"].as_str().unwrap_or("");
     let ctx = v["ctx"].as_str().unwrap_or("");
-    let mut r = postrender::probe(chain, ctx);
-    if let Some(o) = r.as_object_mut() { o.insert("ok".into(), serde_json::json!(true)); }
-    r
+    let query = v["query"].as_str().unwrap_or("");
+    postrender::probe_query(chain, ctx, query)
 }
 
 fn dispatch(method: &str, path: &str, body: &str) -> Value {
