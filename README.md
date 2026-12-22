@@ -49,7 +49,7 @@ MCP 工具：`postrender_context`（注入工作台）、`postrender_fold`（窗
 
 - **注入**：每次 `llm/stream` 调用 `/render`，用工作台替换出站历史（保留 system 与最后一条用户消息）；
 - **窗口折叠**：DSH 发起 compaction 时调用 `/fold`，用「锚点 + 段卡」当摘要写回，让会话真正变小；
-- 独立于任何编排器；`cordis.patch.yml` 里 `contextGovernor` 为总开关，`endpoint` 默认 `http://127.0.0.1:8138`。
+- 独立于任何编排器；`cordis.patch.yml` 里 `contextGovernor` 为总开关；服务地址通过数据根的 `.server.json` 发现（动态端口 + 随机 token），端口占用时自动退回随机空闲端口。
 
 ## API
 

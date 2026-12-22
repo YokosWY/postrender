@@ -22,37 +22,58 @@ function lastUserText(messages) {
 }
 
 export function apply(ctx, config = {}) {
-  const endpoint = String(config.endpoint ?? "http://127.0.0.1:8138").replace(/\/+$/, "");
-  const govOn = () => config.contextGovernor !== false;
   const stateDir = String(config.stateDir ?? path.join(config.cwd || process.cwd(), "out", "render"));
   const govLog = (m) => {
     try { fs.mkdirSync(stateDir, { recursive: true }); fs.appendFileSync(path.join(stateDir, ".gov.log"), new Date().toISOString() + " " + m + "\n"); } catch {}
   };
-  // 服务不在则拉起（fail-open）
-  try {
-    fetch(endpoint + "/health").catch(() => {
-      if (!config.exec) return;
-      try {
-        const u = new URL(endpoint);
-        const child = spawn(String(config.exec), ["serve", u.host], { cwd: config.cwd || undefined, detached: true, stdio: "ignore" });
-        child.unref();
-      } catch {}
-    });
-  } catch {}
+  const discPath = path.join(stateDir, ".server.json");
+  const readDisc = () => {
+    try { const j = JSON.parse(fs.readFileSync(discPath, "utf8")); if (j && j.port) return j; } catch {}
+    return null;
+  };
+  const endpointNow = () => {
+    const d = readDisc();
+    if (d) return { ep: "http://127.0.0.1:" + d.port, tok: String(d.token || "") };
+    if (config.endpoint) return { ep: String(config.endpoint).replace(/\/+$/, ""), tok: "" };
+    return null;
+  };
+
+  /** 同步调 postrender：发现文件优先 → 没服务就拉起并等就绪。 */
+  function callApi(apiPath, payload, timeoutMs) {
+    let e = endpointNow();
+    if (!e) {
+      if (config.exec) {
+        try {
+          const c = spawn(String(config.exec), ["serve"], { cwd: config.cwd || undefined, detached: true, stdio: "ignore" });
+          c.unref();
+        } catch {}
+      }
+      const sab = new Int32Array(new SharedArrayBuffer(4));
+      for (let k = 0; k < 60 && !e; k++) { Atomics.wait(sab, 0, 0, 50); e = endpointNow(); }
+    }
+    if (!e) return "";
+    const args = ["-s", "-m", String(Math.max(1, Math.round(timeoutMs / 1000))),
+      "-H", "content-type: application/json"];
+    if (e.tok) args.push("-H", "Authorization: Bearer " + e.tok);
+    args.push("--noproxy", "*", "--data-binary", "@-", e.ep + apiPath);
+    const r = spawnSync("curl", args, { encoding: "utf8", input: JSON.stringify(payload), timeout: timeoutMs });
+    return r.stdout || "";
+  }
 
   const dispose = ctx.on("llm/stream", (options, next) => {
     try {
-      if (!govOn()) return next();
       if (options?.purpose === "session-title") return next();
       const sid = String(options?.sessionId ?? "");
       if (!sid) return next();
 
       if (options?.purpose === "compaction") {
         const msgs = Array.isArray(options.messages) ? options.messages : [];
-        const rr = spawnSync("curl", ["-s", "-m", "30", "-H", "content-type: application/json", "--data-binary", "@-", endpoint + "/fold"],
-          { encoding: "utf8", input: JSON.stringify({ chain: sid, messages: msgs, keep_recent: 0 }), timeout: 35000 });
+        const out = callApi("/fold", { chain: sid, messages: msgs, keep_recent: 0 }, 35000);
         let txt = "";
-        try { const j = JSON.parse(rr.stdout || "{}"); for (const m of (j.messages || [])) if (m.role === "user" && typeof m.content === "string") txt += m.content + "\n"; } catch {}
+        try {
+          const j = JSON.parse(out || "{}");
+          for (const m of (j.messages || [])) if (m.role === "user" && typeof m.content === "string") txt += m.content + "\n";
+        } catch {}
         if (txt.trim()) {
           govLog("compaction fold chain=" + sid + " len=" + txt.length);
           return (async function* () {
@@ -76,9 +97,8 @@ export function apply(ctx, config = {}) {
           break;
         }
       }
-      const r = spawnSync("curl", ["-s", "-m", "20", "-H", "content-type: application/json", "--data-binary", "@-", endpoint + "/render"],
-        { encoding: "utf8", input: JSON.stringify({ chain: sid, query: raw, ingest_user: iu, ingest_answer: ia }), timeout: 25000 });
-      const ctxText = JSON.parse(r.stdout || "{}")?.ctx || "";
+      const out = callApi("/render", { chain: sid, query: raw, ingest_user: iu, ingest_answer: ia }, 25000);
+      const ctxText = JSON.parse(out || "{}")?.ctx || "";
       if (ctxText) {
         const sys = msgs.filter((m) => m?.role === "system");
         const lastUser = msgs[msgs.length - 1];

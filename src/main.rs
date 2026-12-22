@@ -4,6 +4,18 @@
 use serde_json::{json, Value};
 use std::io::{BufRead, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::OnceLock;
+
+static TOKEN: OnceLock<String> = OnceLock::new();
+fn token() -> &'static str {
+    TOKEN.get_or_init(|| {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos().hash(&mut h);
+        std::process::id().hash(&mut h);
+        format!("{:016x}{:016x}", h.finish(), h.finish().rotate_left(17))
+    })
+}
 
 fn out_line(v: &Value) -> String { v.to_string() }
 
@@ -93,6 +105,15 @@ fn handle_conn(mut s: TcpStream) {
     let mut it = head.lines().next().unwrap_or("").split_whitespace();
     let method = it.next().unwrap_or("GET");
     let path = it.next().unwrap_or("/").split('?').next().unwrap_or("/");
+    let auth = head.lines().find(|l| l.to_ascii_lowercase().starts_with("authorization:"))
+        .and_then(|l| l.splitn(2, ':').nth(1)).map(|s| s.trim().to_string()).unwrap_or_default();
+    let authorized = path == "/health" || auth == format!("Bearer {}", token());
+    if !authorized {
+        let out = out_line(&json!({"ok": false, "error": "unauthorized"}));
+        let resp = format!("HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", out.len(), out);
+        let _ = s.write_all(resp.as_bytes());
+        return;
+    }
     let res = dispatch(method, path, body);
     let out = out_line(&res);
     let resp = format!(
@@ -102,8 +123,28 @@ fn handle_conn(mut s: TcpStream) {
 }
 
 fn serve(addr: &str) -> std::io::Result<()> {
-    let l = TcpListener::bind(addr)?;
-    eprintln!("[postrender] serving on http://{addr}");
+    let root = postrender::root();
+    let _ = std::fs::create_dir_all(&root);
+    let disc = root.join(".server.json");
+    // 单实例：发现文件里那个端口还活着就退出
+    if let Ok(s) = std::fs::read_to_string(&disc) {
+        if let Ok(v) = serde_json::from_str::<Value>(&s) {
+            if let Some(p) = v["port"].as_u64() {
+                if let Ok(sa) = format!("127.0.0.1:{p}").parse() {
+                    if std::net::TcpStream::connect_timeout(&sa, std::time::Duration::from_millis(400)).is_ok() {
+                        eprintln!("[postrender] already running on 127.0.0.1:{p}");
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+    let l = if !addr.trim().is_empty() { TcpListener::bind(addr)? }
+            else { match TcpListener::bind("127.0.0.1:8138") { Ok(l) => l, Err(_) => TcpListener::bind("127.0.0.1:0")? } };
+    let port = l.local_addr()?.port();
+    let _ = std::fs::write(&disc, json!({"host": "127.0.0.1", "port": port, "pid": std::process::id(),
+        "token": token(), "version": env!("CARGO_PKG_VERSION")}).to_string());
+    eprintln!("[postrender] serving on http://127.0.0.1:{port}");
     for c in l.incoming() {
         match c {
             Ok(s) => { std::thread::spawn(move || handle_conn(s)); }
@@ -168,7 +209,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(|s| s.as_str()) {
         Some("serve") => {
-            let addr = args.get(2).map(|s| s.as_str()).unwrap_or("127.0.0.1:8138");
+            let addr = args.get(2).map(|s| s.as_str()).unwrap_or("");
             if let Err(e) = serve(addr) { eprintln!("serve failed: {e}"); std::process::exit(1); }
         }
         Some("mcp") => mcp_run(),
