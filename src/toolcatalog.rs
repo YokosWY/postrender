@@ -1,7 +1,7 @@
 //! 工具 / skill / MCP 目录注入（总案 §10）+ 工具三化：
 //!  ①瘦身：目录描述截首句≤120字；完整 schema 去掉 examples/$comment（递归）
-//!  ②动态子集：POST_NEXT_TOOLS_KEEP（逗号白名单）按名保留；目录常驻、完整 schema 用 load_tool 按需
-//!  ③结果结构化：shape_result（字段白名单 + 截断）——用 POST_NEXT_TOOL_RESULT_KEYS / POST_NEXT_TOOL_RESULT_MAX
+//!  ②动态子集：POSTRENDER_TOOLS_KEEP（逗号白名单）按名保留；目录常驻、完整 schema 用 load_tool 按需
+//!  ③结果结构化：shape_result（字段白名单 + 截断）——用 POSTRENDER_TOOL_RESULT_KEYS / POSTRENDER_TOOL_RESULT_MAX
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -18,7 +18,7 @@ pub struct ToolEntry {
 }
 
 fn catalog_path() -> Option<PathBuf> {
-    std::env::var("POST_NEXT_TOOL_CATALOG").ok().map(PathBuf::from)
+    std::env::var("POSTRENDER_TOOL_CATALOG").ok().map(PathBuf::from)
 }
 
 fn builtin() -> Vec<ToolEntry> {
@@ -32,7 +32,7 @@ fn builtin() -> Vec<ToolEntry> {
 }
 
 fn keep_filter() -> Vec<String> {
-    std::env::var("POST_NEXT_TOOLS_KEEP")
+    std::env::var("POSTRENDER_TOOLS_KEEP")
         .ok()
         .map(|s| s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect())
         .unwrap_or_default()

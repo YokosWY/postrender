@@ -27,8 +27,8 @@ pub struct Unit {
 }
 fn ttl_for(kind: &str) -> u64 {
     match kind {
-        "decision" => std::env::var("POST_NEXT_DECISION_TTL_SECS").ok().and_then(|x| x.parse().ok()).unwrap_or(7 * 86400),
-        "open" => std::env::var("POST_NEXT_OPEN_TTL_SECS").ok().and_then(|x| x.parse().ok()).unwrap_or(86400),
+        "decision" => std::env::var("POSTRENDER_DECISION_TTL_SECS").ok().and_then(|x| x.parse().ok()).unwrap_or(7 * 86400),
+        "open" => std::env::var("POSTRENDER_OPEN_TTL_SECS").ok().and_then(|x| x.parse().ok()).unwrap_or(86400),
         _ => 0,
     }
 }
@@ -49,9 +49,9 @@ pub struct SegmentCard {
     #[serde(default)] pub created_at: u64,
 }
 
-/// 驿呈自己的数据根：POST_RENDER_ROOT 或 out/render。
+/// 驿呈自己的数据根：POSTRENDER_ROOT 或 out/render。
 pub fn root() -> std::path::PathBuf {
-    std::env::var("POST_RENDER_ROOT").map(std::path::PathBuf::from).unwrap_or_else(|_| std::path::PathBuf::from("out/render"))
+    std::env::var("POSTRENDER_ROOT").map(std::path::PathBuf::from).unwrap_or_else(|_| std::path::PathBuf::from("out/render"))
 }
 
 fn mem_path(chain_id: &str, name: &str) -> std::path::PathBuf {
@@ -147,8 +147,8 @@ fn kws(s: &str) -> Vec<String> {
 }
 
 fn embed_remote(s: &str) -> Result<Vec<f32>, String> {
-    let base = std::env::var("POST_NEXT_EMBED_URL").unwrap_or_else(|_| "http://127.0.0.1:11434".into());
-    let model = std::env::var("POST_NEXT_EMBED_MODEL").unwrap_or_else(|_| "bge-m3".into());
+    let base = std::env::var("POSTRENDER_EMBED_URL").unwrap_or_else(|_| "http://127.0.0.1:11434".into());
+    let model = std::env::var("POSTRENDER_EMBED_MODEL").unwrap_or_else(|_| "bge-m3".into());
     let input: String = s.chars().take(4000).collect();
     let body = serde_json::json!({"model": model, "input": input});
     let agent = ureq::AgentBuilder::new()
@@ -178,7 +178,7 @@ pub fn embed_fallbacks() -> usize {
 }
 
 fn embed(s: &str) -> Vec<f32> {
-    if std::env::var("POST_NEXT_EMBED").ok().as_deref() == Some("0") {
+    if std::env::var("POSTRENDER_EMBED").ok().as_deref() == Some("0") {
         return embed_local(s);
     }
     match embed_remote(s) {
@@ -299,7 +299,7 @@ fn append_segment(chain_id: &str, card: &SegmentCard) {
 
 /// 解构：模型把本轮请求+结果拆成意义单元；失败时退化（intent + artifact）。
 pub fn deconstruct(chat: &dyn Fn(&str, &str, &str) -> Result<String, String>, chief: &str, round: u64, user: &str, answer: &str) -> Vec<Unit> {
-    let sys = "你是驿的主控，做本轮结束的上下文解构：把本轮请求与本轮结果拆成意义单元，输出严格 JSON：{\"units\":[{\"kind\":\"intent|constraint|decision|fact|artifact|open|lesson\",\"text\":\"...\",\"importance\":0.0-1.0,\"pinned\":true|false,\"refs\":[]}]}。constraint 必须逐字摘录用户原文（不重写）；不要编造；没有就给空数组。";
+    let sys = "你是上下文解构器，做本轮结束的上下文解构：把本轮请求与本轮结果拆成意义单元，输出严格 JSON：{\"units\":[{\"kind\":\"intent|constraint|decision|fact|artifact|open|lesson\",\"text\":\"...\",\"importance\":0.0-1.0,\"pinned\":true|false,\"refs\":[]}]}。constraint 必须逐字摘录用户原文（不重写）；不要编造；没有就给空数组。";
     let msg = format!("本轮用户请求：\n{}\n\n本轮结果：\n{}", user, answer.chars().take(6000).collect::<String>());
     let mut units: Vec<Unit> = Vec::new();
     if let Ok(t) = chat(chief, sys, &msg) {
@@ -387,7 +387,7 @@ pub fn reconstruct(chain_id: &str, user: &str) -> String {
         let sb = cosine(&qv, &b.vec) * 2.0 + b.keywords.iter().filter(|k| qk.iter().any(|q| q == *k)).count() as f32 + b.importance as f32 * 0.1;
         sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
     });
-    let mut s = String::from("## 驿呈·工作台（解构-重构）\n");
+    let mut s = String::from("## 工作台（解构-重构）\n");
     if !anchors.is_empty() {
         s.push_str("### 全局锚点（硬约束/决策/未决）\n");
         for u in anchors.iter().take(20) {
@@ -480,13 +480,13 @@ pub fn expand_segment(chain_id: &str, seg_id: &str) -> Option<String> {
 
 /// 锚定段封存：窗口占用 ≥ 窗口 × ratio 时，把最老的非锚点未封存单元封成一张段卡（会话链）。
 pub fn maybe_seal(chain_id: &str, window_tokens: u64) -> Option<SegmentCard> {
-    let trigger: f64 = std::env::var("POST_NEXT_SEAL_RATIO").ok().and_then(|s| s.parse().ok())
+    let trigger: f64 = std::env::var("POSTRENDER_SEAL_RATIO").ok().and_then(|s| s.parse().ok())
         .unwrap_or_else(|| if window_tokens >= 700_000 { 0.6 } else if window_tokens >= 180_000 { 0.7 } else { 0.75 });
-    let target: f64 = std::env::var("POST_NEXT_SEAL_TARGET").ok().and_then(|s| s.parse().ok()).unwrap_or(0.35);
+    let target: f64 = std::env::var("POSTRENDER_SEAL_TARGET").ok().and_then(|s| s.parse().ok()).unwrap_or(0.35);
     if window_tokens == 0 { return None; }
     let mut units = load_units(chain_id);
-    // 锚点容量：超过 POST_NEXT_ANCHOR_CAP（默认 40）时，把最老的“非硬约束”锚点降级为普通 fact（可被封存），硬约束永不降级
-    let anchor_cap: usize = std::env::var("POST_NEXT_ANCHOR_CAP").ok().and_then(|s| s.parse().ok()).unwrap_or(40);
+    // 锚点容量：超过 POSTRENDER_ANCHOR_CAP（默认 40）时，把最老的“非硬约束”锚点降级为普通 fact（可被封存），硬约束永不降级
+    let anchor_cap: usize = std::env::var("POSTRENDER_ANCHOR_CAP").ok().and_then(|s| s.parse().ok()).unwrap_or(40);
     let anchor_total = units.iter().filter(|u| !u.sealed && is_anchor(u)).count();
     if anchor_total > anchor_cap {
         let mut idxs: Vec<usize> = units.iter().enumerate()
@@ -571,7 +571,7 @@ fn save_ctx(chain_id: &str, st: &CtxState) {
 pub fn build_prefix(chain_id: &str) -> String {
     let units = load_units(chain_id);
     let segs = load_segments(chain_id);
-    let mut s = String::from("## 驿呈·工作台（稳定前缀）
+    let mut s = String::from("## 稳定前缀
 ");
     let mut anchors: Vec<Unit> = units.iter().filter(|u| alive(u) && is_anchor(u) && u.scope != "task").cloned().collect();
     anchors.sort_by_key(|u| u.t_valid);
@@ -625,7 +625,7 @@ pub fn reconstruct_incremental(chain_id: &str, user: &str, round: u64) -> String
     let units = load_units(chain_id);
     let segs = load_segments(chain_id);
     if units.is_empty() && segs.is_empty() { return String::new(); }
-    let rebuild_rounds: u64 = std::env::var("POST_NEXT_CTX_REBUILD_ROUNDS").ok().and_then(|x| x.parse().ok()).unwrap_or(10);
+    let rebuild_rounds: u64 = std::env::var("POSTRENDER_CTX_REBUILD_ROUNDS").ok().and_then(|x| x.parse().ok()).unwrap_or(10);
     let sealed = segs.len();
     let st = load_ctx(chain_id);
     // 状态一致性：有锚点失效/过期、或单元数回退 → 强制重建
