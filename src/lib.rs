@@ -1,28 +1,646 @@
-//! postrender（驿呈）：驿的上下文层——解构 / 重构 / 锚点 / 锚定段封存 / 会话链 / 检索 / 展开。
-//!
-//! 依赖方向：编排器（post-next）→ postrender；本库不依赖任何编排/选源/验收逻辑。
+//! postrender（驿呈）：上下文治理——解构 / 重构 / 锚点 / 锚定段封存 / 检索 / 展开 / 不变量。
+//! 不依赖任何编排、选源、验收逻辑；可被任意 agent 使用。
 
+//! 驿呈 v2：解构（意义单元）→ 重构（工作台上下文）→ 锚定段封存（会话链）
+//! 文件：memory/units.jsonl、memory/segments.jsonl（只追加 / 封存时改 sealed 标记）
 use serde::{Deserialize, Serialize};
+use std::io::Write;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Unit {
     pub id: String,
     pub kind: String,
     pub text: String,
-    #[serde(default)]
-    pub scope: String,
-    #[serde(default)]
-    pub status: String,
-    #[serde(default)]
-    pub scope_ttl: u64,
+    #[serde(default)] pub refs: Vec<String>,
+    #[serde(default = "half")] pub importance: f64,
+    #[serde(default)] pub status: String,
+    #[serde(default)] pub t_valid: u64,
+    #[serde(default)] pub pinned: bool,
+    #[serde(default)] pub sealed: bool,
+    #[serde(default)] pub keywords: Vec<String>,
+    #[serde(default)] pub vec: Vec<f32>,
+    /// 作用域：global | session | task
+    #[serde(default)] pub scope: String,
+    /// 过期时间（unix 秒；0=永不过期）
+    #[serde(default)] pub expires_at: u64,
+}
+fn ttl_for(kind: &str) -> u64 {
+    match kind {
+        "decision" => std::env::var("POST_NEXT_DECISION_TTL_SECS").ok().and_then(|x| x.parse().ok()).unwrap_or(7 * 86400),
+        "open" => std::env::var("POST_NEXT_OPEN_TTL_SECS").ok().and_then(|x| x.parse().ok()).unwrap_or(86400),
+        _ => 0,
+    }
 }
 
-/// 编排器通过这个接口使用驿呈（进程内实现或远程实现）。
-pub trait ContextEngine {
-    fn ingest(&mut self, chain_id: &str, round: u64, user: &str, answer: &str) -> Vec<Unit>;
-    fn context(&self, chain_id: &str, query: &str, round: u64) -> String;
-    fn verify(&self, chain_id: &str, ctx: &str) -> Vec<String>;
-    fn search(&self, chain_id: &str, query: &str, k: usize) -> Vec<(String, String, f32)>;
-    fn expand(&self, chain_id: &str, seg_or_ref: &str) -> Option<String>;
-    fn seal(&mut self, chain_id: &str, window_tokens: u64) -> bool;
+fn half() -> f64 { 0.5 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SegmentCard {
+    pub seg_id: String,
+    pub from_round: u64,
+    pub to_round: u64,
+    pub topic: String,
+    #[serde(default)] pub anchors: Vec<String>,
+    #[serde(default)] pub keywords: Vec<String>,
+    #[serde(default)] pub vec: Vec<f32>,
+    #[serde(default)] pub refs: Vec<String>,
+    #[serde(default)] pub unit_ids: Vec<String>,
+    #[serde(default)] pub created_at: u64,
+}
+
+/// 驿呈自己的数据根：POST_RENDER_ROOT 或 out/render。
+pub fn root() -> std::path::PathBuf {
+    std::env::var("POST_RENDER_ROOT").map(std::path::PathBuf::from).unwrap_or_else(|_| std::path::PathBuf::from("out/render"))
+}
+
+fn mem_path(chain_id: &str, name: &str) -> std::path::PathBuf {
+    root().join(chain_id).join("memory").join(name)
+}
+
+pub fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// 近似 token 估算：CJK 字 ≈1 token；ASCII 词 ≈1.3 token。
+pub fn estimate_tokens(s: &str) -> usize {
+    let mut cjk = 0usize;
+    let mut wlen = 0usize;
+    let mut toks = 0usize;
+    let mut flush = |wlen: &mut usize, toks: &mut usize| {
+        if *wlen > 0 { *toks += ((*wlen as f64) / 4.0).ceil() as usize; *wlen = 0; }
+    };
+    for ch in s.chars() {
+        if is_cjk(ch) { flush(&mut wlen, &mut toks); cjk += 1; }
+        else if ch.is_alphanumeric() || ch == '_' { wlen += 1; }
+        else { flush(&mut wlen, &mut toks); }
+    }
+    flush(&mut wlen, &mut toks);
+    cjk + toks
+}
+
+/// BM25（k1=1.2, b=0.75）。
+fn bm25(query_terms: &[String], docs: &[Vec<String>]) -> Vec<f64> {
+    let n = docs.len() as f64;
+    let avgdl = docs.iter().map(|d| d.len() as f64).sum::<f64>() / n.max(1.0);
+    let mut df: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for d in docs {
+        let mut seen: Vec<&str> = Vec::new();
+        for t in d { if !seen.contains(&t.as_str()) { seen.push(t.as_str()); } }
+        for t in seen { *df.entry(t).or_insert(0) += 1; }
+    }
+    docs.iter().map(|d| {
+        let dl = d.len() as f64;
+        let mut sc = 0.0;
+        for q in query_terms {
+            let f = d.iter().filter(|t| *t == q).count() as f64;
+            if f == 0.0 { continue; }
+            let nq = *df.get(q.as_str()).unwrap_or(&0) as f64;
+            let idf = ((n - nq + 0.5) / (nq + 0.5) + 1.0).ln();
+            sc += idf * (f * 2.2) / (f + 1.2 * (1.0 - 0.75 + 0.75 * dl / avgdl.max(1.0)));
+        }
+        sc
+    }).collect()
+}
+
+fn is_cjk(c: char) -> bool { matches!(c as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF) }
+
+fn push_word(out: &mut Vec<String>, w: &str) {
+    let w = w.trim();
+    if w.chars().count() >= 2 && out.len() < 40 && !out.iter().any(|x| x == w) {
+        out.push(w.to_string());
+    }
+}
+fn flush_cjk(cnan: &mut Vec<char>, out: &mut Vec<String>) {
+    if cnan.is_empty() { return; }
+    for w in cnan.windows(2) {
+        let t: String = w.iter().collect();
+        if out.len() < 40 && !out.iter().any(|x| x == &t) { out.push(t); }
+    }
+    if cnan.len() == 1 { push_word(out, &cnan.iter().collect::<String>()); }
+    cnan.clear();
+}
+fn flush_ascii(ascii: &mut String, out: &mut Vec<String>) {
+    if !ascii.is_empty() { push_word(out, ascii); ascii.clear(); }
+}
+
+/// 关键词：CJK 取字符二元组（bigram）+ ASCII 词（>=2 字符）。
+fn kws(s: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut ascii = String::new();
+    let mut cnan: Vec<char> = Vec::new();
+    for ch in s.chars() {
+        if is_cjk(ch) {
+            flush_ascii(&mut ascii, &mut out);
+            cnan.push(ch);
+        } else if ch.is_alphanumeric() || ch == '_' {
+            flush_cjk(&mut cnan, &mut out);
+            ascii.push(ch);
+        } else {
+            flush_ascii(&mut ascii, &mut out);
+            flush_cjk(&mut cnan, &mut out);
+        }
+    }
+    flush_ascii(&mut ascii, &mut out);
+    flush_cjk(&mut cnan, &mut out);
+    out
+}
+
+fn embed_remote(s: &str) -> Result<Vec<f32>, String> {
+    let base = std::env::var("POST_NEXT_EMBED_URL").unwrap_or_else(|_| "http://127.0.0.1:11434".into());
+    let model = std::env::var("POST_NEXT_EMBED_MODEL").unwrap_or_else(|_| "bge-m3".into());
+    let input: String = s.chars().take(4000).collect();
+    let body = serde_json::json!({"model": model, "input": input});
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_millis(500))
+        .timeout(std::time::Duration::from_secs(20))
+        .build();
+    let resp = agent
+        .post(&format!("{}/api/embed", base.trim_end_matches('/')))
+        .set("content-type", "application/json")
+        .send_string(&body.to_string())
+        .map_err(|e| e.to_string())?;
+    let v: serde_json::Value = serde_json::from_str(&resp.into_string().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let arr = v["embeddings"].as_array().and_then(|a| a.get(0)).and_then(|x| x.as_array()).ok_or("no embedding")?;
+    let mut out: Vec<f32> = arr.iter().map(|x| x.as_f64().unwrap_or(0.0) as f32).collect();
+    let n = out.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if n > 0.0 { for x in out.iter_mut() { *x /= n; } }
+    Ok(out)
+}
+
+pub fn embed_vec(s: &str) -> Vec<f32> { embed(s) }
+
+static EMBED_FALLBACKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// 远程 embedding 失败（退回本地哈希）的累计次数——用于发现静默降级。
+pub fn embed_fallbacks() -> usize {
+    EMBED_FALLBACKS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn embed(s: &str) -> Vec<f32> {
+    if std::env::var("POST_NEXT_EMBED").ok().as_deref() == Some("0") {
+        return embed_local(s);
+    }
+    match embed_remote(s) {
+        Ok(v) => v,
+        Err(_) => {
+            EMBED_FALLBACKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            embed_local(s)
+        }
+    }
+}
+
+fn embed_local(s: &str) -> Vec<f32> {
+    use std::hash::{Hash, Hasher};
+    const DIM: usize = 32;
+    let mut v = vec![0f32; DIM];
+    let cs: Vec<char> = s.chars().flat_map(|c| c.to_lowercase()).collect();
+    for w in cs.windows(2) {
+        let t: String = w.iter().collect();
+        if t.trim().is_empty() { continue; }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        t.hash(&mut h);
+        v[(h.finish() as usize) % DIM] += 1.0;
+    }
+    let n = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if n > 0.0 { for x in v.iter_mut() { *x /= n; } }
+    v
+}
+
+fn cosine(a: &[f32], b: &[f32]) -> f32 {
+    let n = a.len().min(b.len());
+    let mut d = 0.0f32;
+    for i in 0..n { d += a[i] * b[i]; }
+    d
+}
+
+/// 短对话用的规则版解构（不调用模型）：intent + 关键词命中的 constraint + artifact。
+pub fn deconstruct_rule(round: u64, user: &str, answer: &str) -> Vec<Unit> {
+    let ts = now();
+    let mut out: Vec<Unit> = Vec::new();
+    let mut mk = |kind: &str, text: String, importance: f64, pinned: bool| -> Unit {
+        let u = Unit {
+            id: String::new(), kind: kind.to_string(), text: text.clone(), refs: vec![],
+            importance, status: "active".into(), t_valid: ts, pinned, sealed: false,
+            keywords: kws(&text), vec: embed(&text),
+            scope: String::new(), expires_at: 0,
+        };
+        u
+    };
+    out.push(mk("intent", user.chars().take(200).collect(), 0.9, false));
+    for s in user.split(['。', '\n', '；', ';']) {
+        let s = s.trim();
+        if s.chars().count() >= 2
+            && (s.contains("不要") || s.contains("不准") || s.contains("必须") || s.contains("不得")
+                || s.contains("记住") || s.contains("不含") || s.contains("不算"))
+        {
+            out.push(mk("constraint", s.to_string(), 0.9, true));
+        }
+    }
+    if !answer.trim().is_empty() {
+        out.push(mk("artifact", answer.chars().take(300).collect(), 0.5, false));
+    }
+    for (i, u) in out.iter_mut().enumerate() {
+        u.id = format!("u-{round}-r{i}");
+        u.scope = if u.kind == "constraint" { "global".into() } else { "session".into() };
+        u.expires_at = { let t = ttl_for(&u.kind); if t > 0 { ts + t } else { 0 } };
+    }
+    out
+}
+
+pub fn load_units(chain_id: &str) -> Vec<Unit> {
+    let s = std::fs::read_to_string(mem_path(chain_id, "units.jsonl")).unwrap_or_default();
+    s.lines().filter_map(|l| serde_json::from_str::<Unit>(l).ok()).collect()
+}
+
+fn save_units(chain_id: &str, units: &[Unit]) {
+    let p = mem_path(chain_id, "units.jsonl");
+    if let Some(d) = p.parent() { let _ = std::fs::create_dir_all(d); }
+    let mut f = match std::fs::File::create(&p) { Ok(f) => f, Err(_) => return };
+    for u in units {
+        let _ = writeln!(f, "{}", serde_json::to_string(u).unwrap_or_default());
+    }
+}
+
+pub fn append_units(chain_id: &str, new_units: &[Unit]) {
+    let mut all = load_units(chain_id);
+    for nu in new_units {
+        // 精确重复的（同 kind+text、active）跳过
+        if all.iter().any(|u| u.status != "invalid" && u.kind == nu.kind && u.text == nu.text) {
+            continue;
+        }
+        // 语义冲突/取代：新的 constraint/decision 与旧的同 kind 余弦 > 0.9 → 旧标 invalid
+        if (nu.kind == "constraint" || nu.kind == "decision") && !nu.vec.is_empty() {
+            for old in all.iter_mut() {
+                if old.status != "invalid" && old.kind == nu.kind && !old.vec.is_empty()
+                    && cosine(&old.vec, &nu.vec) > 0.9 && old.text != nu.text
+                {
+                    old.status = "invalid".into();
+                }
+            }
+        }
+        all.push(nu.clone());
+    }
+    save_units(chain_id, &all);
+}
+
+pub fn load_segments(chain_id: &str) -> Vec<SegmentCard> {
+    let s = std::fs::read_to_string(mem_path(chain_id, "segments.jsonl")).unwrap_or_default();
+    s.lines().filter_map(|l| serde_json::from_str::<SegmentCard>(l).ok()).collect()
+}
+
+fn append_segment(chain_id: &str, card: &SegmentCard) {
+    let p = mem_path(chain_id, "segments.jsonl");
+    if let Some(d) = p.parent() { let _ = std::fs::create_dir_all(d); }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+        let _ = writeln!(f, "{}", serde_json::to_string(card).unwrap_or_default());
+    }
+}
+
+/// 解构：模型把本轮请求+结果拆成意义单元；失败时退化（intent + artifact）。
+pub fn deconstruct(chat: &dyn Fn(&str, &str, &str) -> Result<String, String>, chief: &str, round: u64, user: &str, answer: &str) -> Vec<Unit> {
+    let sys = "你是驿的主控，做本轮结束的上下文解构：把本轮请求与本轮结果拆成意义单元，输出严格 JSON：{\"units\":[{\"kind\":\"intent|constraint|decision|fact|artifact|open|lesson\",\"text\":\"...\",\"importance\":0.0-1.0,\"pinned\":true|false,\"refs\":[]}]}。constraint 必须逐字摘录用户原文（不重写）；不要编造；没有就给空数组。";
+    let msg = format!("本轮用户请求：\n{}\n\n本轮结果：\n{}", user, answer.chars().take(6000).collect::<String>());
+    let mut units: Vec<Unit> = Vec::new();
+    if let Ok(t) = chat(chief, sys, &msg) {
+        if let (Some(a), Some(b)) = (t.find('{'), t.rfind('}')) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&t[a..=b]) {
+                if let Some(arr) = v.get("units").and_then(|x| x.as_array()) {
+                    for x in arr {
+                        let text = x["text"].as_str().unwrap_or("").trim().to_string();
+                        if text.is_empty() { continue; }
+                        units.push(Unit {
+                            id: String::new(),
+                            kind: x["kind"].as_str().unwrap_or("fact").to_string(),
+                            text,
+                            refs: x["refs"].as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(|s| s.to_string())).collect()).unwrap_or_default(),
+                            importance: x["importance"].as_f64().unwrap_or(0.5),
+                            status: "active".into(),
+                            t_valid: 0,
+                            pinned: x["pinned"].as_bool().unwrap_or(false),
+                            sealed: false,
+                            keywords: vec![],
+                            vec: vec![],
+                            scope: String::new(),
+                            expires_at: 0,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    if units.is_empty() {
+        units.push(Unit { id: String::new(), kind: "intent".into(), text: user.to_string(), refs: vec![], importance: 0.9, status: "active".into(), t_valid: 0, pinned: false, sealed: false, keywords: vec![], vec: vec![], scope: String::new(), expires_at: 0 });
+        if !answer.trim().is_empty() {
+            units.push(Unit { id: String::new(), kind: "artifact".into(), text: answer.chars().take(400).collect(), refs: vec![], importance: 0.5, status: "active".into(), t_valid: 0, pinned: false, sealed: false, keywords: vec![], vec: vec![], scope: String::new(), expires_at: 0 });
+        }
+    }
+    // 逐字校验：constraint 必须能在本轮原文里找到；找不到就降级为 fact（不编造）
+    let source = format!("{user}
+{answer}");
+    for u in units.iter_mut() {
+        // 逐字校验：所有锚点类（constraint/decision/open）必须在原文中逐字出现，否则降级为 fact
+        if (u.kind == "constraint" || u.kind == "decision" || u.kind == "open") && !source.contains(u.text.trim()) {
+            u.kind = "fact".into();
+            u.pinned = false;
+        }
+    }
+    let ts = now();
+    for (i, u) in units.iter_mut().enumerate() {
+        u.id = format!("u-{round}-{i}");
+        u.t_valid = ts;
+        if u.kind == "constraint" { u.pinned = true; }
+        u.scope = if u.kind == "constraint" { "global".into() } else { "session".into() };
+        u.expires_at = { let t = ttl_for(&u.kind); if t > 0 { ts + t } else { 0 } };
+        u.keywords = kws(&u.text);
+        u.vec = embed(&u.text);
+    }
+    units
+}
+
+/// 有效（未失效/未封存/未过期）单元。
+pub fn alive(u: &Unit) -> bool {
+    u.status != "invalid" && !u.sealed && (u.expires_at == 0 || u.expires_at > now())
+}
+
+fn is_anchor(u: &Unit) -> bool {
+    u.pinned || matches!(u.kind.as_str(), "constraint" | "decision" | "open")
+}
+
+/// 重构：按本次请求从意义图谱组装「工作台」上下文（不是摘要段）。
+pub fn reconstruct(chain_id: &str, user: &str) -> String {
+    let units = load_units(chain_id);
+    let segs = load_segments(chain_id);
+    if units.is_empty() && segs.is_empty() { return String::new(); }
+    let qv = embed(user);
+    let qk = kws(user);
+    let mut seen = std::collections::HashSet::new();
+    let anchors: Vec<Unit> = units.iter().filter(|u| alive(u) && is_anchor(u)).filter(|u| seen.insert(u.text.clone())).cloned().collect();
+    let mut anchors = anchors;
+    anchors.sort_by_key(|u| if u.kind == "constraint" || u.kind == "open" { 0 } else { 1 });
+    let is_ack = |t: &str| -> bool {
+        matches!(t.trim(), "好的" | "嗯" | "嗯嗯" | "继续" | "ok" | "OK" | "谢谢" | "收到" | "明白" | "可以" | "行")
+    };
+    let mut active: Vec<Unit> = units.iter().filter(|u| alive(u) && !is_anchor(u) && !is_ack(&u.text)).cloned().collect();
+    active.sort_by(|a, b| {
+        let sa = cosine(&qv, &a.vec) * 2.0 + a.keywords.iter().filter(|k| qk.iter().any(|q| q == *k)).count() as f32 + a.importance as f32 * 0.1;
+        let sb = cosine(&qv, &b.vec) * 2.0 + b.keywords.iter().filter(|k| qk.iter().any(|q| q == *k)).count() as f32 + b.importance as f32 * 0.1;
+        sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut s = String::from("## 驿呈·工作台（解构-重构）\n");
+    if !anchors.is_empty() {
+        s.push_str("### 全局锚点（硬约束/决策/未决）\n");
+        for u in anchors.iter().take(20) {
+            s.push_str(&format!("- [{}] {}\n", u.kind, u.text.chars().take(300).collect::<String>()));
+        }
+    }
+    if !active.is_empty() {
+        s.push_str("### 活动单元（按相关性）\n");
+        for u in active.iter().take(12) {
+            s.push_str(&format!("- [{}] {} (id={})\n", u.kind, u.text.chars().take(300).collect::<String>(), u.id));
+        }
+    }
+    if !segs.is_empty() {
+        s.push_str("### 历史段（会话链）\n");
+        for c in segs.iter().rev().take(10) {
+            s.push_str(&format!("- {} (round {}-{}): {} [{}]\n", c.seg_id, c.from_round, c.to_round, c.topic.chars().take(120).collect::<String>(), c.keywords.iter().take(6).cloned().collect::<Vec<_>>().join(",")));
+        }
+    }
+    let rel = search_segments(chain_id, user, 3);
+    if !rel.is_empty() {
+        s.push_str("### 相关段（可 expand）
+");
+        for (id, topic, sc) in &rel {
+            s.push_str(&format!("- {} score={:.2} {}
+", id, sc, topic.chars().take(80).collect::<String>()));
+        }
+    }
+    s
+}
+
+/// 注入前不变量校验：未封存的 constraint/open 必须在渲染出的上下文里（逐字子串）。
+pub fn verify_context(chain_id: &str, ctx: &str) -> Vec<String> {
+    let units = load_units(chain_id);
+    let mut missing = Vec::new();
+    for u in units.iter().filter(|u| alive(u) && (u.kind == "constraint" || u.kind == "open")) {
+        if !ctx.contains(u.text.trim()) {
+            missing.push(u.text.clone());
+        }
+    }
+    missing
+}
+
+/// 单元检索：按 vec 余弦 + 关键词重合（用于窗口外检索，不把全量灌进上下文）。
+pub fn search_units(chain_id: &str, query: &str, k: usize) -> Vec<(String, String, f32)> {
+    let qv = embed(query);
+    let qk = kws(query);
+    let units = load_units(chain_id);
+    let cands: Vec<&Unit> = units.iter().filter(|u| alive(u)).collect();
+    let docs: Vec<Vec<String>> = cands.iter().map(|u| kws(&u.text)).collect();
+    let bm = bm25(&qk, &docs);
+    let mut hits: Vec<(f32, String, String)> = cands.iter().enumerate().map(|(i, u)| {
+        let cos = cosine(&qv, &u.vec);
+        let kw = u.keywords.iter().filter(|x| qk.iter().any(|q| *q == **x)).count() as f32;
+        (cos * 2.0 + kw + bm.get(i).copied().unwrap_or(0.0) as f32 * 0.5, u.id.clone(), u.text.clone())
+    }).filter(|(s, _, _)| *s > 0.0).collect();
+    hits.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    hits.truncate(k);
+    hits.into_iter().map(|(s, id, t)| (id, t, s)).collect()
+}
+
+/// 段卡检索：vec 余弦 + 关键词重合。
+pub fn search_segments(chain_id: &str, query: &str, k: usize) -> Vec<(String, String, f32)> {
+    let qv = embed(query);
+    let qk = kws(query);
+    let segs = load_segments(chain_id);
+    let mut hits: Vec<(String, String, f32)> = segs.iter().map(|c| {
+        let cos = cosine(&qv, &c.vec);
+        let kw = c.keywords.iter().filter(|x| qk.iter().any(|q| *q == **x)).count() as f32;
+        (c.seg_id.clone(), c.topic.clone(), cos * 2.0 + kw)
+    }).filter(|(_, _, sc)| *sc > 0.0).collect();
+    hits.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+    hits.truncate(k);
+    hits
+}
+
+/// 段展开：按 seg_id 取回该段内各单元原文（可回溯）。
+pub fn expand_segment(chain_id: &str, seg_id: &str) -> Option<String> {
+    let segs = load_segments(chain_id);
+    let c = segs.iter().find(|s| s.seg_id == seg_id)?;
+    let units = load_units(chain_id);
+    let mut out = Vec::new();
+    for id in &c.unit_ids {
+        if let Some(u) = units.iter().find(|u| &u.id == id) {
+            out.push(u.text.clone());
+        }
+    }
+    Some(out.join("
+"))
+}
+
+/// 锚定段封存：窗口占用 ≥ 窗口 × ratio 时，把最老的非锚点未封存单元封成一张段卡（会话链）。
+pub fn maybe_seal(chain_id: &str, window_tokens: u64) -> Option<SegmentCard> {
+    let trigger: f64 = std::env::var("POST_NEXT_SEAL_RATIO").ok().and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| if window_tokens >= 700_000 { 0.6 } else if window_tokens >= 180_000 { 0.7 } else { 0.75 });
+    let target: f64 = std::env::var("POST_NEXT_SEAL_TARGET").ok().and_then(|s| s.parse().ok()).unwrap_or(0.35);
+    if window_tokens == 0 { return None; }
+    let mut units = load_units(chain_id);
+    // 锚点容量：超过 POST_NEXT_ANCHOR_CAP（默认 40）时，把最老的“非硬约束”锚点降级为普通 fact（可被封存），硬约束永不降级
+    let anchor_cap: usize = std::env::var("POST_NEXT_ANCHOR_CAP").ok().and_then(|s| s.parse().ok()).unwrap_or(40);
+    let anchor_total = units.iter().filter(|u| !u.sealed && is_anchor(u)).count();
+    if anchor_total > anchor_cap {
+        let mut idxs: Vec<usize> = units.iter().enumerate()
+            .filter(|(_, u)| !u.sealed && is_anchor(u) && u.kind != "constraint")
+            .map(|(i, _)| i).collect();
+        idxs.sort_by_key(|&i| units[i].t_valid);
+        let take = anchor_total - anchor_cap;
+        let picked: Vec<usize> = idxs.into_iter().take(take).collect();
+        if !picked.is_empty() {
+            let texts: Vec<String> = picked.iter().map(|&i| units[i].text.clone()).collect();
+            let joined = texts.join(" / ");
+            let card = SegmentCard {
+                seg_id: format!("seg-{}", load_segments(chain_id).len() + 1),
+                from_round: 0, to_round: 0,
+                topic: format!("锚点归档：{}", texts.get(0).cloned().unwrap_or_default().chars().take(60).collect::<String>()),
+                anchors: texts.iter().take(3).cloned().collect(),
+                keywords: kws(&joined), vec: embed(&joined), refs: vec![],
+                unit_ids: picked.iter().map(|&i| units[i].id.clone()).collect(),
+                created_at: now(),
+            };
+            for &i in &picked { units[i].sealed = true; }
+            save_units(chain_id, &units);
+            append_segment(chain_id, &card);
+        }
+    }
+    let wins = window_tokens as f64;
+    let unsealed_tokens = |us: &[Unit]| -> f64 {
+        us.iter().filter(|u| !u.sealed).map(|u| estimate_tokens(&u.text) as f64).sum::<f64>()
+    };
+    if unsealed_tokens(&units) < wins * trigger { return None; }
+    // 选最老的非锚点未封存单元（按 t_valid）
+    let mut idxs: Vec<usize> = units.iter().enumerate().filter(|(_, u)| !u.sealed && !is_anchor(u)).map(|(i, _)| i).collect();
+    idxs.sort_by_key(|&i| units[i].t_valid);
+    let mut picked: Vec<usize> = Vec::new();
+    for i in idxs {
+        picked.push(i);
+        let rest = unsealed_tokens(&units);
+        let picked_chars: f64 = picked.iter().map(|&j| units[j].text.chars().count() as f64).sum();
+        if rest - picked_chars <= wins * target { break; }
+    }
+    if picked.is_empty() { return None; }
+    let ts = now();
+    let texts: Vec<String> = picked.iter().map(|&i| units[i].text.clone()).collect();
+    let joined = texts.join(" / ");
+    let refs: Vec<String> = picked.iter().flat_map(|&i| units[i].refs.clone()).collect();
+    let card = SegmentCard {
+        seg_id: format!("seg-{}", load_segments(chain_id).len() + 1),
+        from_round: picked.iter().map(|&i| units[i].t_valid).min().unwrap_or(ts),
+        to_round: picked.iter().map(|&i| units[i].t_valid).max().unwrap_or(ts),
+        topic: texts.iter().take(2).cloned().collect::<Vec<_>>().join(" / ").chars().take(80).collect(),
+        anchors: Vec::new(),
+        keywords: kws(&joined),
+        vec: embed(&joined),
+        refs,
+        unit_ids: picked.iter().map(|&i| units[i].id.clone()).collect(),
+        created_at: ts,
+    };
+    for &i in &picked { units[i].sealed = true; }
+    save_units(chain_id, &units);
+    append_segment(chain_id, &card);
+    Some(card)
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CtxState {
+    #[serde(default)] pub epoch: u64,
+    #[serde(default)] pub round: u64,
+    #[serde(default)] pub prefix: String,
+    #[serde(default)] pub sealed: usize,
+    #[serde(default)] pub units_at: usize,
+}
+
+fn ctx_path(chain_id: &str) -> std::path::PathBuf { mem_path(chain_id, "ctx-state.json") }
+fn load_ctx(chain_id: &str) -> Option<CtxState> {
+    std::fs::read_to_string(ctx_path(chain_id)).ok().and_then(|s| serde_json::from_str(&s).ok())
+}
+fn save_ctx(chain_id: &str, st: &CtxState) {
+    let _ = std::fs::write(ctx_path(chain_id), serde_json::to_string(st).unwrap_or_default());
+}
+
+/// 稳定前缀：锚点层 + 段卡列表（顺序稳定：按 t_valid / seg 顺序，只追加不重排）。
+pub fn build_prefix(chain_id: &str) -> String {
+    let units = load_units(chain_id);
+    let segs = load_segments(chain_id);
+    let mut s = String::from("## 驿呈·工作台（稳定前缀）
+");
+    let mut anchors: Vec<Unit> = units.iter().filter(|u| alive(u) && is_anchor(u) && u.scope != "task").cloned().collect();
+    anchors.sort_by_key(|u| u.t_valid);
+    if !anchors.is_empty() {
+        s.push_str("### 全局锚点（硬约束/决策/未决）
+");
+        for u in anchors.iter().take(40) {
+            s.push_str(&format!("- [{}] {}
+", u.kind, u.text.chars().take(300).collect::<String>()));
+        }
+    }
+    if !segs.is_empty() {
+        s.push_str("### 历史段（会话链）
+");
+        for c in segs.iter().take(20) {
+            s.push_str(&format!("- {} (round {}-{}): {}
+", c.seg_id, c.from_round, c.to_round, c.topic.chars().take(120).collect::<String>()));
+        }
+    }
+    s
+}
+
+/// 动态尾：rebuild 之后新增的单元 + 相关段（每轮变，放最后，未命中缓存也不贵）。
+pub fn build_tail(chain_id: &str, user: &str, from: usize) -> String {
+    let units = load_units(chain_id);
+    let mut s = String::new();
+    let mut newu: Vec<&Unit> = units.iter().skip(from).filter(|u| alive(u)).collect();
+    newu.sort_by_key(|u| u.t_valid);
+    if !newu.is_empty() {
+        s.push_str("### 本轮新增
+");
+        for u in newu.iter().take(12) {
+            s.push_str(&format!("- [{}] {}
+", u.kind, u.text.chars().take(200).collect::<String>()));
+        }
+    }
+    let rel = search_segments(chain_id, user, 3);
+    if !rel.is_empty() {
+        s.push_str("### 相关段（可 expand）
+");
+        for (id, topic, sc) in &rel {
+            s.push_str(&format!("- {} score={:.2} {}
+", id, sc, topic.chars().take(80).collect::<String>()));
+        }
+    }
+    s
+}
+
+/// 增量版重构：稳定前缀跨轮不变（命中前缀缓存），只把增量放尾部；只在阈值/封存变化时重建前缀。
+pub fn reconstruct_incremental(chain_id: &str, user: &str, round: u64) -> String {
+    let units = load_units(chain_id);
+    let segs = load_segments(chain_id);
+    if units.is_empty() && segs.is_empty() { return String::new(); }
+    let rebuild_rounds: u64 = std::env::var("POST_NEXT_CTX_REBUILD_ROUNDS").ok().and_then(|x| x.parse().ok()).unwrap_or(10);
+    let sealed = segs.len();
+    let st = load_ctx(chain_id);
+    // 状态一致性：有锚点失效/过期、或单元数回退 → 强制重建
+    let anchor_bad = units.iter().any(|u| is_anchor(u) && u.status != "invalid" && !alive(u));
+    let need_rebuild = match &st {
+        None => true,
+        Some(c) => c.sealed != sealed || round.saturating_sub(c.round) >= rebuild_rounds
+            || round < c.round || anchor_bad || units.len() < c.units_at,
+    };
+    let cur = if need_rebuild {
+        let prefix = build_prefix(chain_id);
+        let st = CtxState { epoch: now(), round, prefix, sealed, units_at: units.len() };
+        save_ctx(chain_id, &st);
+        st
+    } else { st.unwrap() };
+    let mut out = cur.prefix.clone();
+    out.push_str(&build_tail(chain_id, user, cur.units_at));
+    out
 }
