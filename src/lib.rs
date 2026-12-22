@@ -443,7 +443,7 @@ pub fn reconstruct(chain_id: &str, user: &str) -> String {
             s.push_str(&format!("- {} (round {}-{}): {} [{}]\n", c.seg_id, c.from_round, c.to_round, c.topic.chars().take(120).collect::<String>(), c.keywords.iter().take(6).cloned().collect::<Vec<_>>().join(",")));
         }
     }
-    let relu = search_units(chain_id, user, 6);
+    let relu = search_units(chain_id, user, 10);
     let mut srel = String::new();
     let mut added = 0usize;
     for (id, text, sc) in &relu {
@@ -669,7 +669,7 @@ pub fn build_tail(chain_id: &str, user: &str, from: usize) -> String {
 ", u.kind, u.text.chars().take(200).collect::<String>()));
         }
     }
-    let relu = search_units(chain_id, user, 6);
+    let relu = search_units(chain_id, user, 10);
     let mut srel = String::new();
     let mut added = 0usize;
     for (id, text, sc) in &relu {
@@ -690,7 +690,7 @@ pub fn build_tail(chain_id: &str, user: &str, from: usize) -> String {
     if !idx.is_empty() {
         s.push_str("### 事实索引（按重要性；id 可 expand）
 ");
-        for u in idx.iter().take(40) {
+        for u in idx.iter().take(60) {
             s.push_str(&format!("- [{}] {} (id={})
 ", u.kind, u.text.chars().take(60).collect::<String>(), u.id));
         }
@@ -740,7 +740,7 @@ pub fn reconstruct_incremental_with_budget(chain_id: &str, user: &str, round: u6
     } else { st.unwrap() };
     let mut out = cur.prefix.clone();
     out.push_str(&build_tail(chain_id, user, cur.units_at));
-    let budget: usize = budget_override.or_else(|| std::env::var("POSTRENDER_CTX_BUDGET").ok().and_then(|s| s.parse().ok())).unwrap_or(2000);
+    let budget: usize = budget_override.or_else(|| std::env::var("POSTRENDER_CTX_BUDGET").ok().and_then(|s| s.parse().ok())).unwrap_or(4000);
     if out.chars().count() > budget {
         // 软预算：锚点永远保留（不截断）；其余行按优先级顺序装填，装不下的整行跳过、绝不从中间切。
         let (anch, rest) = match out.find("### 历史段") {

@@ -119,7 +119,7 @@ export function apply(ctx, config = {}) {
         const probeOk = true;
         if (probeOk) {
         const sys = msgs.filter((m) => m?.role === "system");
-        const keepRecent = Math.max(0, Number(config.keepRecent ?? 4));
+        const keepRecent = Math.max(0, Number(config.keepRecent ?? 6));
         let tail = msgs.slice(Math.max(0, msgs.length - keepRecent)).filter((m) => m?.role !== "system");
         if (!tail.length) tail = [{ role: "user", content: raw }];
         options.messages = [...sys,
