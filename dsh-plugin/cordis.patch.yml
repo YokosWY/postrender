@@ -1,0 +1,7 @@
+- insert:
+    - id: postrender
+      name: "@local/dsh-postrender"
+      config:
+        contextGovernor: true
+        endpoint: "http://127.0.0.1:8138"
+        exec: "postrender"

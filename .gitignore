@@ -1,1 +1,5 @@
 /target/
+/out/
+.gov.log
+dsh-plugin/.loaded-marker
+dsh-plugin/.gov.log

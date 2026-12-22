@@ -1,0 +1,17 @@
+{
+  "name": "@local/dsh-postrender",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./package.json": "./package.json"
+  },
+  "description": "DSH ↔ 驿呈（postrender）上下文治理插件：注入 + 窗口折叠",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
