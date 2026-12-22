@@ -2,6 +2,8 @@
 name = "postrender"
 version = "0.1.0"
 edition = "2021"
+description = "Context governance engine: typed units, workbench reconstruction, window folding"
+repository = "https://github.com/YokosWY/postrender"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
