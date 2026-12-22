@@ -142,8 +142,38 @@ export function apply(ctx, config = {}) {
         try { Object.defineProperty(t, "__postrenderWrapped", { value: true, configurable: true }); } catch {}
         patched++;
       }
-      wrapped = patched > 0;
-      govLog("llm.stream wrapped ok targets=" + patched + " hasProto=" + !!(proto && proto.stream));
+      let patchedPrep = 0;
+      for (const t of targets) {
+        if (!t || typeof t.prepareCall !== "function" || t.__postrenderPrepWrapped) continue;
+        const origPrep = t.prepareCall;
+        t.prepareCall = async function (config, signal, configure) {
+          const res = await origPrep.call(this, config, signal, configure);
+          try {
+            if (res && typeof res.stream === "function") {
+              const origPreparedStream = res.stream;
+              return { ...res, stream: (options) => {
+                try {
+                  const purpose = options?.purpose;
+                  if (purpose !== "compaction" && purpose !== "session-title" && options?.__postrenderRewritten !== true) {
+                    const ctxText = buildContextFor(options);
+                    if (ctxText) {
+                      const newOpts = { ...options, messages: buildMessages(options, ctxText), __postrenderRewritten: true };
+                      govLog("wrap chain=" + String(options?.sessionId ?? "") + " ctxlen=" + ctxText.length);
+                      return origPreparedStream(newOpts);
+                    }
+                  }
+                } catch (e) { govLog("wrap error " + String(e).slice(0, 160)); }
+                return origPreparedStream(options);
+              }};
+            }
+          } catch (e) { govLog("prepare wrap error " + String(e).slice(0, 160)); }
+          return res;
+        };
+        try { Object.defineProperty(t, "__postrenderPrepWrapped", { value: true, configurable: true }); } catch {}
+        patchedPrep++;
+      }
+      wrapped = patched > 0 || patchedPrep > 0;
+      govLog("llm wrapped stream=" + patched + " prepareCall=" + patchedPrep + " hasProto=" + !!(proto && proto.stream));
     } catch (e) { govLog("wrap install error " + String(e).slice(0, 160)); }
   }
   try {
