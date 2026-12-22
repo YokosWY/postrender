@@ -108,6 +108,14 @@ export function apply(ctx, config = {}) {
       const out = callApi("/render", { chain: sid, query: raw, ingest_user: iu, ingest_answer: ia }, 25000);
       const ctxText = JSON.parse(out || "{}")?.ctx || "";
       if (ctxText) {
+        let probeOk = true;
+        try {
+          const pr = callApi("/probe", { chain: sid, ctx: ctxText }, 8000);
+          const pj = JSON.parse(pr || "{}");
+          probeOk = pj.ok !== false;
+          if (!probeOk) govLog("probe fail missing=" + String(pj.missing));
+        } catch {}
+        if (probeOk) {
         const sys = msgs.filter((m) => m?.role === "system");
         const keepRecent = Math.max(0, Number(config.keepRecent ?? 4));
         let tail = msgs.slice(Math.max(0, msgs.length - keepRecent)).filter((m) => m?.role !== "system");
@@ -115,6 +123,7 @@ export function apply(ctx, config = {}) {
         options.messages = [...sys,
           { role: "user", content: "【驿呈上下文】\n" + ctxText },
           ...tail];
+        } else { govLog("probe fallback raw messages"); }
       }
       govLog("call chain=" + sid + " ctxlen=" + ctxText.length);
     } catch (e) { govLog("error " + String(e).slice(0, 160)); }

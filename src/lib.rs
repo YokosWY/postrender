@@ -443,6 +443,21 @@ pub fn reconstruct(chain_id: &str, user: &str) -> String {
             s.push_str(&format!("- {} (round {}-{}): {} [{}]\n", c.seg_id, c.from_round, c.to_round, c.topic.chars().take(120).collect::<String>(), c.keywords.iter().take(6).cloned().collect::<Vec<_>>().join(",")));
         }
     }
+    let relu = search_units(chain_id, user, 6);
+    let mut srel = String::new();
+    let mut added = 0usize;
+    for (id, text, sc) in &relu {
+        if *sc <= 0.0 { continue; }
+        srel.push_str(&format!("- [{}] {}
+", id, text.chars().take(160).collect::<String>()));
+        added += 1;
+        if added >= 6 { break; }
+    }
+    if !srel.is_empty() {
+        s.push_str("### 相关单元
+");
+        s.push_str(&srel);
+    }
     let rel = search_segments(chain_id, user, 3);
     if !rel.is_empty() {
         s.push_str("### 相关段（可 expand）
@@ -644,6 +659,21 @@ pub fn build_tail(chain_id: &str, user: &str, from: usize) -> String {
             s.push_str(&format!("- [{}] {}
 ", u.kind, u.text.chars().take(200).collect::<String>()));
         }
+    }
+    let relu = search_units(chain_id, user, 6);
+    let mut srel = String::new();
+    let mut added = 0usize;
+    for (id, text, sc) in &relu {
+        if *sc <= 0.0 { continue; }
+        srel.push_str(&format!("- [{}] {}", id, text.chars().take(160).collect::<String>()));
+        srel.push('\n');
+        added += 1;
+        if added >= 6 { break; }
+    }
+    if !srel.is_empty() {
+        s.push_str("### 相关单元
+");
+        s.push_str(&srel);
     }
     let rel = search_segments(chain_id, user, 3);
     if !rel.is_empty() {
