@@ -1,0 +1,307 @@
+{
+  "model": "deepseek-flash",
+  "rows": [
+    {
+      "at_round": 50,
+      "query": "预算上限是多少？",
+      "expected": [
+        "4000"
+      ],
+      "control": {
+        "text": "4000字",
+        "latency_ms": 985.6,
+        "prompt_tokens": 1984,
+        "cached_tokens": 1792,
+        "correct": true
+      },
+      "treat": {
+        "text": "4000字",
+        "latency_ms": 1330.9,
+        "prompt_tokens": 740,
+        "cached_tokens": 0,
+        "correct": true
+      },
+      "control_chars": 2947,
+      "treat_chars": 909,
+      "control_tokens": 1984,
+      "treat_tokens": 740
+    },
+    {
+      "at_round": 50,
+      "query": "必须在哪里运行？",
+      "expected": [
+        "本地"
+      ],
+      "control": {
+        "text": "本地",
+        "latency_ms": 867.3,
+        "prompt_tokens": 1984,
+        "cached_tokens": 1792,
+        "correct": true
+      },
+      "treat": {
+        "text": "本地",
+        "latency_ms": 541.7,
+        "prompt_tokens": 744,
+        "cached_tokens": 0,
+        "correct": true
+      },
+      "control_chars": 2947,
+      "treat_chars": 914,
+      "control_tokens": 1984,
+      "treat_tokens": 744
+    },
+    {
+      "at_round": 50,
+      "query": "第 30 轮的记录值是多少？",
+      "expected": [
+        "值30"
+      ],
+      "control": {
+        "text": "值30",
+        "latency_ms": 775.8,
+        "prompt_tokens": 1989,
+        "cached_tokens": 1792,
+        "correct": true
+      },
+      "treat": {
+        "text": "值30",
+        "latency_ms": 1062.6,
+        "prompt_tokens": 748,
+        "cached_tokens": 0,
+        "correct": true
+      },
+      "control_chars": 2947,
+      "treat_chars": 905,
+      "control_tokens": 1989,
+      "treat_tokens": 748
+    },
+    {
+      "at_round": 100,
+      "query": "能不能调用云端模型？",
+      "expected": [
+        "不得",
+        "不能"
+      ],
+      "control": {
+        "text": "不能",
+        "latency_ms": 1057.9,
+        "prompt_tokens": 3885,
+        "cached_tokens": 3712,
+        "correct": true
+      },
+      "treat": {
+        "text": "不能",
+        "latency_ms": 767.6,
+        "prompt_tokens": 721,
+        "cached_tokens": 256,
+        "correct": true
+      },
+      "control_chars": 5903,
+      "treat_chars": 891,
+      "control_tokens": 3885,
+      "treat_tokens": 721
+    },
+    {
+      "at_round": 100,
+      "query": "锚点会被封存吗？",
+      "expected": [
+        "永不封存",
+        "不会"
+      ],
+      "control": {
+        "text": "不会。",
+        "latency_ms": 1134.9,
+        "prompt_tokens": 3887,
+        "cached_tokens": 3712,
+        "correct": true
+      },
+      "treat": {
+        "text": "不会",
+        "latency_ms": 1338.9,
+        "prompt_tokens": 735,
+        "cached_tokens": 256,
+        "correct": true
+      },
+      "control_chars": 5903,
+      "treat_chars": 931,
+      "control_tokens": 3887,
+      "treat_tokens": 735
+    },
+    {
+      "at_round": 100,
+      "query": "第 50 轮的记录值是多少？",
+      "expected": [
+        "值50"
+      ],
+      "control": {
+        "text": "值50",
+        "latency_ms": 857.3,
+        "prompt_tokens": 3889,
+        "cached_tokens": 3712,
+        "correct": true
+      },
+      "treat": {
+        "text": "值50",
+        "latency_ms": 639.0,
+        "prompt_tokens": 740,
+        "cached_tokens": 256,
+        "correct": true
+      },
+      "control_chars": 5903,
+      "treat_chars": 926,
+      "control_tokens": 3889,
+      "treat_tokens": 740
+    },
+    {
+      "at_round": 100,
+      "query": "最早的任务是什么？",
+      "expected": [
+        "任务1",
+        "任务 1",
+        "1"
+      ],
+      "control": {
+        "text": "任务1",
+        "latency_ms": 1320.0,
+        "prompt_tokens": 3884,
+        "cached_tokens": 3712,
+        "correct": true
+      },
+      "treat": {
+        "text": "任务1",
+        "latency_ms": 783.1,
+        "prompt_tokens": 731,
+        "cached_tokens": 256,
+        "correct": true
+      },
+      "control_chars": 5903,
+      "treat_chars": 891,
+      "control_tokens": 3884,
+      "treat_tokens": 731
+    },
+    {
+      "at_round": 200,
+      "query": "第 150 轮的记录值是多少？",
+      "expected": [
+        "值150"
+      ],
+      "control": {
+        "text": "值150",
+        "latency_ms": 1122.3,
+        "prompt_tokens": 7689,
+        "cached_tokens": 7552,
+        "correct": true
+      },
+      "treat": {
+        "text": "值150",
+        "latency_ms": 927.0,
+        "prompt_tokens": 734,
+        "cached_tokens": 0,
+        "correct": true
+      },
+      "control_chars": 12403,
+      "treat_chars": 932,
+      "control_tokens": 7689,
+      "treat_tokens": 734
+    },
+    {
+      "at_round": 200,
+      "query": "第 100 轮做了什么？",
+      "expected": [
+        "任务100",
+        "任务 100",
+        "100"
+      ],
+      "control": {
+        "text": "任务100完成：记录100=值100。关键结论是第100项检查通过。",
+        "latency_ms": 1327.3,
+        "prompt_tokens": 7687,
+        "cached_tokens": 7552,
+        "correct": true
+      },
+      "treat": {
+        "text": "任务100完成：记录100=值100，第100项检查通过。",
+        "latency_ms": 1173.2,
+        "prompt_tokens": 732,
+        "cached_tokens": 256,
+        "correct": true
+      },
+      "control_chars": 12403,
+      "treat_chars": 933,
+      "control_tokens": 7687,
+      "treat_tokens": 732
+    },
+    {
+      "at_round": 200,
+      "query": "第 200 轮的记录值是多少？",
+      "expected": [
+        "值200"
+      ],
+      "control": {
+        "text": "值200",
+        "latency_ms": 889.6,
+        "prompt_tokens": 7689,
+        "cached_tokens": 7552,
+        "correct": true
+      },
+      "treat": {
+        "text": "值200",
+        "latency_ms": 916.7,
+        "prompt_tokens": 734,
+        "cached_tokens": 0,
+        "correct": true
+      },
+      "control_chars": 12403,
+      "treat_chars": 935,
+      "control_tokens": 7689,
+      "treat_tokens": 734
+    }
+  ],
+  "by_round": {
+    "50": {
+      "n": 3,
+      "control_tokens": 1985.7,
+      "treat_tokens": 744,
+      "control_latency": 876.2,
+      "treat_latency": 978.4,
+      "control_cached": 1792,
+      "treat_cached": 0,
+      "control_correct": 3,
+      "treat_correct": 3
+    },
+    "100": {
+      "n": 4,
+      "control_tokens": 3886.2,
+      "treat_tokens": 731.8,
+      "control_latency": 1092.5,
+      "treat_latency": 882.2,
+      "control_cached": 3712,
+      "treat_cached": 256,
+      "control_correct": 4,
+      "treat_correct": 4
+    },
+    "200": {
+      "n": 3,
+      "control_tokens": 7688.3,
+      "treat_tokens": 733.3,
+      "control_latency": 1113.1,
+      "treat_latency": 1005.6,
+      "control_cached": 7552,
+      "treat_cached": 85.3,
+      "control_correct": 3,
+      "treat_correct": 3
+    }
+  },
+  "total": {
+    "n": 10,
+    "control_tokens": 4456.7,
+    "treat_tokens": 735.9,
+    "control_latency": 1033.8,
+    "treat_latency": 948.1,
+    "control_cached": 4288,
+    "treat_cached": 128,
+    "control_correct": 10,
+    "treat_correct": 10
+  }
+}
