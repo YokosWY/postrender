@@ -54,8 +54,19 @@ pub fn root() -> std::path::PathBuf {
     std::env::var("POSTRENDER_ROOT").map(std::path::PathBuf::from).unwrap_or_else(|_| std::path::PathBuf::from("out/render"))
 }
 
+/// 链 ID 只允许安全 ASCII 字符，禁止路径分隔符和 `..`，防止跨目录读写。
+pub fn chain_id_ok(chain_id: &str) -> bool {
+    !chain_id.is_empty()
+        && chain_id.len() <= 128
+        && chain_id != "."
+        && chain_id != ".."
+        && chain_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+}
+
 fn mem_path(chain_id: &str, name: &str) -> std::path::PathBuf {
-    root().join(chain_id).join("memory").join(name)
+    // 双保险：即使调用方忘了校验，也不能把 chain_id 拼成 ../..
+    let safe = if chain_id_ok(chain_id) { chain_id } else { "__invalid_chain__" };
+    root().join(safe).join("memory").join(name)
 }
 
 pub fn now() -> u64 {
@@ -386,18 +397,32 @@ pub fn load_units(chain_id: &str) -> std::sync::Arc<Vec<Unit>> {
     arc
 }
 
+fn store_lock() -> &'static std::sync::Mutex<()> {
+    static L: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    L.get_or_init(|| std::sync::Mutex::new(()))
+}
+
 fn save_units(chain_id: &str, units: &[Unit]) {
     let p = mem_path(chain_id, "units.jsonl");
     if let Some(d) = p.parent() { let _ = std::fs::create_dir_all(d); }
-    let mut f = match std::fs::File::create(&p) { Ok(f) => f, Err(_) => return };
+    // 原子替换：先写临时文件再 rename，避免并发/崩溃留下半行 JSON。
+    let tmp = p.with_extension("jsonl.tmp");
+    let mut f = match std::fs::File::create(&tmp) { Ok(f) => f, Err(_) => return };
     for u in units {
         let _ = writeln!(f, "{}", serde_json::to_string(u).unwrap_or_default());
+    }
+    let _ = f.flush();
+    drop(f);
+    if std::fs::rename(&tmp, &p).is_err() {
+        let _ = std::fs::remove_file(&p);
+        let _ = std::fs::rename(&tmp, &p);
     }
 }
 
 /// 把链内已落盘的“内部块 artifact”（reasoning / tool-call）标记为 invalid。
 /// 返回清理条数。用于修复前产生的脏数据，避免它们继续被注入。
 pub fn sanitize_units(chain_id: &str) -> usize {
+    let _guard = store_lock().lock().unwrap();
     let mut units = (*load_units(chain_id)).clone();
     let mut n = 0usize;
     for u in units.iter_mut() {
@@ -411,6 +436,7 @@ pub fn sanitize_units(chain_id: &str) -> usize {
 }
 
 pub fn append_units(chain_id: &str, new_units: &[Unit]) {
+    let _guard = store_lock().lock().unwrap();
     let mut all = (*load_units(chain_id)).clone();
     for nu in new_units {
         // 精确重复的（同 kind+text、active）跳过
@@ -722,6 +748,7 @@ pub fn expand_segment(chain_id: &str, seg_id: &str) -> Option<String> {
 
 /// 锚定段封存：窗口占用 ≥ 窗口 × ratio 时，把最老的非锚点未封存单元封成一张段卡（会话链）。
 pub fn maybe_seal(chain_id: &str, window_tokens: u64) -> Option<SegmentCard> {
+    let _guard = store_lock().lock().unwrap();
     let trigger: f64 = std::env::var("POSTRENDER_SEAL_RATIO").ok().and_then(|s| s.parse().ok())
         .unwrap_or_else(|| if window_tokens >= 700_000 { 0.6 } else if window_tokens >= 180_000 { 0.7 } else { 0.75 });
     let target: f64 = std::env::var("POSTRENDER_SEAL_TARGET").ok().and_then(|s| s.parse().ok()).unwrap_or(0.35);
@@ -1133,5 +1160,15 @@ mod tests {
         assert!(has_entity("第 3 轮：请处理任务3", "3"));
         assert!(!has_entity("第 13 轮：请处理任务13", "1"));
         assert!(has_entity("记录50=值50", "50"));
+    }
+
+    #[test]
+    fn chain_id_rejects_traversal() {
+        assert!(chain_id_ok("session-74c48469"));
+        assert!(chain_id_ok("default"));
+        assert!(!chain_id_ok("../escaped"));
+        assert!(!chain_id_ok("a/b"));
+        assert!(!chain_id_ok(".."));
+        assert!(!chain_id_ok(""));
     }
 }

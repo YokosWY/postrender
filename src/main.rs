@@ -51,6 +51,7 @@ fn render_json(v: &Value) -> Value {
     let iu = v["ingest_user"].as_str().unwrap_or("");
     let ia = v["ingest_answer"].as_str().unwrap_or("");
     if chain.is_empty() { return json!({"ok": false, "error": "empty chain"}); }
+    if !postrender::chain_id_ok(chain) { return json!({"ok": false, "error": "invalid chain"}); }
     if !iu.trim().is_empty() || !ia.trim().is_empty() {
         let round = postrender::load_units(chain).len() as u64 + 1;
         let mut units = if let Ok(url) = std::env::var("POSTRENDER_DECONSTRUCT_URL") {
@@ -88,6 +89,7 @@ fn fold_json(v: &Value) -> Value {
     let msgs = v["messages"].as_array().cloned().unwrap_or_default();
     let keep = v["keep_recent"].as_u64().unwrap_or(4) as usize;
     if chain.is_empty() || msgs.is_empty() { return json!({"ok": false, "error": "empty chain or messages"}); }
+    if !postrender::chain_id_ok(chain) { return json!({"ok": false, "error": "invalid chain"}); }
     let (m, b, a) = postrender::fold_messages(chain, &msgs, keep);
     json!({"ok": true, "messages": m, "tokens_before": b, "tokens_after": a})
 }
@@ -96,6 +98,7 @@ fn search_json(v: &Value) -> Value {
     let chain = v["chain"].as_str().unwrap_or("");
     let q = v["query"].as_str().unwrap_or("");
     let k = v["k"].as_u64().unwrap_or(5) as usize;
+    if !postrender::chain_id_ok(chain) { return json!({"ok": false, "error": "invalid chain"}); }
     let units: Vec<Value> = postrender::search_units(chain, q, k).into_iter()
         .map(|(id, t, s)| json!({"id": id, "text": t, "score": s})).collect();
     let segs: Vec<Value> = postrender::search_segments(chain, q, k).into_iter()
@@ -106,6 +109,7 @@ fn search_json(v: &Value) -> Value {
 fn expand_json(v: &Value) -> Value {
     let chain = v["chain"].as_str().unwrap_or("");
     let id = v["id"].as_str().unwrap_or("");
+    if !postrender::chain_id_ok(chain) { return json!({"ok": false, "error": "invalid chain"}); }
     match postrender::expand_segment(chain, id) {
         Some(t) => json!({"ok": true, "id": id, "text": t}),
         None => json!({"ok": false, "error": "not found"}),
@@ -116,6 +120,7 @@ fn probe_json(v: &Value) -> Value {
     let chain = v["chain"].as_str().unwrap_or("");
     let ctx = v["ctx"].as_str().unwrap_or("");
     let query = v["query"].as_str().unwrap_or("");
+    if !postrender::chain_id_ok(chain) { return json!({"ok": false, "error": "invalid chain"}); }
     postrender::probe_query(chain, ctx, query)
 }
 
@@ -133,12 +138,20 @@ fn dispatch(method: &str, path: &str, body: &str) -> Value {
 }
 
 fn handle_conn(mut s: TcpStream) {
+    let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(15)));
+    let max_request = std::env::var("POSTRENDER_MAX_REQUEST").ok().and_then(|x| x.parse().ok()).unwrap_or(64 * 1024 * 1024);
     let mut buf = Vec::new();
     let mut tmp = [0u8; 8192];
     loop {
         match s.read(&mut tmp) {
             Ok(0) => break,
             Ok(n) => {
+                if buf.len() + n > max_request {
+                    let out = out_line(&json!({"ok": false, "error": "request too large"}));
+                    let resp = format!("HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", out.len(), out);
+                    let _ = s.write_all(resp.as_bytes());
+                    return;
+                }
                 buf.extend_from_slice(&tmp[..n]);
                 let text = String::from_utf8_lossy(&buf).to_string();
                 if let Some(pos) = text.find("\r\n\r\n") {
