@@ -102,11 +102,22 @@ QUERIES = [
 ]
 
 
+def make_snapshot(rows, n=10):
+    lines = [
+        "【会话快照·早期上下文】",
+        "约束：预算不超过 4000 字；必须本地运行；不得调用云端模型；锚点永不封存；用中文回答。",
+    ]
+    for i, (u, a) in enumerate(rows[:n], 1):
+        lines.append(f"- 第{i}轮：{a[:40]}")
+    return "\n".join(lines)
+
+
 def main():
     import argparse
     ap = argparse.ArgumentParser()
     ap.add_argument("--adaptive", action="store_true")
     ap.add_argument("--min-chars", type=int, default=5000)
+    ap.add_argument("--snapshot", action="store_true")
     ap.add_argument("--out", default="results-v6/ab-realistic.json")
     args = ap.parse_args()
     rows = make_rows()
@@ -128,6 +139,9 @@ def main():
             control_prompt = f"以下是完整对话历史：\n{history}\n\n请只回答关键值，不要解释。问题：{q}"
             treat_prompt = f"【驿呈动态尾】\n{tail}\n\n最近对话：\n{recent}\n\n请只回答关键值，不要解释。问题：{q}"
             treat_system = ("【驿呈稳定前缀·已确认】\n" + prefix) if prefix else None
+            if args.snapshot:
+                snap = make_snapshot(rows)
+                treat_system = ("【会话快照·早期上下文】\n" + snap + "\n\n" + (treat_system or "")) if treat_system else snap
             c = chat(control_prompt)
             if args.adaptive and len(history) < args.min_chars:
                 t = dict(c)  # short-history bypass: same full history as control

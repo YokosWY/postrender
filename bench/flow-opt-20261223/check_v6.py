@@ -15,6 +15,7 @@ def load(n):
 
 w = [load(n) for n in ("ab-realistic.json", "ab-realistic-r2.json", "ab-realistic-r3.json")]
 a = [load(n) for n in ("ab-realistic-adaptive.json", "ab-realistic-adaptive-r2.json", "ab-realistic-adaptive-r3.json")]
+snap = [load(n) for n in ("ab-realistic-snapshot.json", "ab-realistic-snapshot-r2.json", "ab-realistic-snapshot-r3.json")]
 tool = load("tool.json")
 if not tool:
     tool = json.loads((pathlib.Path(__file__).resolve().parent / "results-v4" / "tool.json").read_text(encoding="utf-8"))
@@ -31,6 +32,7 @@ checks = [
         for k in ("50", "100", "200"))),
     ("Adaptive 不比 Workbench 更省 token", adaptive_tok > statistics.mean([r["total"]["treat_tokens"] for r in w])),
     ("Adaptive 不比 Workbench 更快", adaptive_lat >= statistics.mean([r["total"]["treat_latency"] for r in w])),
+    ("Workbench 比 Snapshot 更省 token", statistics.mean([r["total"]["treat_tokens"] for r in w]) < statistics.mean([r["total"]["treat_tokens"] for r in snap])),
     ("工具/推理片段 0 回注", tool.get("ok") is True),
 ]
 ok = True
