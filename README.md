@@ -72,7 +72,26 @@ MCP 工具：`postrender_context`（注入工作台）、`postrender_fold`（窗
 | `POSTRENDER_SEAL_RATIO` / `POSTRENDER_SEAL_TARGET` | 按窗口分档 / `0.35` | 封存触发与目标 |
 | `POSTRENDER_ANCHOR_CAP` | `40` | 锚点容量上限 |
 | `POSTRENDER_CTX_REBUILD_ROUNDS` | `10` | 增量前缀强制重建间隔 |
+| `POSTRENDER_FACT_INDEX_MAX` | `10` | 事实索引最多列多少条（只列目录，细节按 id expand） |
+| `POSTRENDER_DECONSTRUCT_URL` | 未设 | 可选：OpenAI 兼容 `chat/completions`；设了走模型版解构，不设走规则版 |
+| `POSTRENDER_DECONSTRUCT_MODEL` | `default` | 模型版解构的模型名 |
+| `POSTRENDER_DECONSTRUCT_KEY` | 未设 | 模型版解构的 Bearer key |
+| `POSTRENDER_AUTO_SEAL` | 未设 | 设 `1` 时每次 render 前按 `POSTRENDER_WINDOW_TOKENS` 定期封存 |
+| `POSTRENDER_AUTO_SEAL_EVERY` | `1` | 每 N 次 render 尝试封存一次（降低长跑开销，建议 5） |
+| `POSTRENDER_WINDOW_TOKENS` | `100000` | auto-seal 的窗口 token |
+| `POSTRENDER_SEG_MAX_UNITS` | `500` | 单张段卡最多包含的单元数 |
 | `POSTRENDER_DECISION_TTL_SECS` / `POSTRENDER_OPEN_TTL_SECS` | 7 天 / 1 天 | 锚点 TTL |
+
+## 注入安全
+
+- 解构只吃 assistant 的 `text` 块：`reasoning` / `tool-call` / `tool-result` 一律不落为意义单元，避免历史推理和“待执行工具”片段回注后诱发重复工具调用。
+- 旧数据可用 `postrender sanitize all` 清理（内部块 artifact 标 `invalid`，原文保留可审计）。
+- 同一用户轮只重构一次：工具循环复用缓存的工作台，不每一步重新 `/render`；工作台并入当前 user 消息，不新增一条“用户指令”。
+- 默认工作台预算 4000 字；追求低延迟可设 `POSTRENDER_CTX_BUDGET=2500`，并把 `POSTRENDER_FACT_INDEX_MAX` 降到 10–15。
+
+## 流程优化 bench
+
+`bench/flow-opt-20261223/`：200/400 轮长会话增长、12k 单元性能、5 条硬约束召回、8 题质量回归；`bench.py` 产结果，`check.py` 做门槛（回归即非 0）。第二轮封存/并发 bench 见 `bench_v2.py`、`bench_concurrency.py`、`check_v2.py`；第三轮 auto-seal/并发/模型解构见 `bench_v3.py`、`report-v3.md`；A/B 对照见 `ab_test.py`、`report-ab.md`；第四轮缓存友好注入见 `report-v4.md`；本模型 DeepSeek 实测见 `report-deepseek.md`。报告汇总：`report.md` / `report-v2.md` / `report-v3.md` / `report-v4.md`。
 
 ## 数据布局
 

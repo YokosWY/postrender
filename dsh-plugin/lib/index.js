@@ -20,13 +20,104 @@ function lastUserText(messages) {
     if (m?.role !== "user") continue;
     const c = m.content;
     if (typeof c === "string") return c;
-    if (Array.isArray(c)) return c.map((p) => (typeof p === "string" ? p : p?.text ?? "")).join("");
+    if (Array.isArray(c)) return c.map((p) => (typeof p === "string" ? p : (p?.type === "text" ? p?.text ?? "" : ""))).join("");
   }
   return "";
 }
 
+/** 只取 assistant 的 text 块；reasoning / tool-call / tool-result 一律不送去解构。 */
+export function assistantText(m) {
+  const c = m?.content;
+  if (typeof c === "string") {
+    const s = c.trim();
+    if (s.startsWith("[") && s.endsWith("]")) {
+      try {
+        const arr = JSON.parse(s);
+        if (Array.isArray(arr) && arr.every((b) => b && typeof b.type === "string")) {
+          return arr.filter((b) => b.type === "text" && typeof b.text === "string").map((b) => b.text).join("\n");
+        }
+      } catch {}
+    }
+    return c;
+  }
+  if (Array.isArray(c)) {
+    return c.filter((b) => b && b.type === "text" && typeof b.text === "string").map((b) => b.text).join("\n");
+  }
+  return "";
+}
+
+/** 同一用户轮的缓存键：session + 最后一条 user 消息 id + 文本哈希。 */
+export function renderCacheKey(options) {
+  const msgs = Array.isArray(options?.messages) ? options.messages : [];
+  const sid = String(options?.sessionId ?? "");
+  let lastUserId = "";
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    if (msgs[i]?.role === "user") { lastUserId = String(msgs[i]?.id ?? ""); break; }
+  }
+  const raw = lastUserText(msgs);
+  let h = 0;
+  for (let i = 0; i < raw.length; i++) h = (h * 31 + raw.charCodeAt(i)) | 0;
+  return sid + "|" + lastUserId + "|" + h;
+}
+
+/** content 统一成 block 数组（DSH 消息协议要求）。 */
+function textBlocks(content) {
+  if (Array.isArray(content)) return content;
+  if (typeof content === "string") return [{ type: "text", text: content }];
+  return [];
+}
+
+/** 把 /render 的 ctx 切成稳定前缀（锚点+段卡）与动态尾（相关/事实索引/段）。 */
+export function splitCtx(ctx) {
+  const markers = ["### 本轮新增", "### 相关单元", "### 事实索引", "### 相关段"];
+  let cut = -1;
+  for (const m of markers) {
+    const i = String(ctx || "").indexOf(m);
+    if (i >= 0 && (cut < 0 || i < cut)) cut = i;
+  }
+  if (cut < 0) return { prefix: "", tail: String(ctx || "") };
+  return { prefix: String(ctx).slice(0, cut).trimEnd(), tail: String(ctx).slice(cut) };
+}
+
+/** 由 ctx 构造新 messages：稳定前缀进 system（缓存友好），动态尾并入当前 user。 */
+export function buildMessages(options, ctxText, keepRecentArg = 6) {
+  const msgs = Array.isArray(options.messages) ? options.messages : [];
+  const sys = msgs.filter((m) => m?.role === "system").map((m) => ({ ...m, content: textBlocks(m.content) }));
+  const keepRecent = Math.max(0, Number(keepRecentArg ?? 6));
+  let lastUserIdx = -1;
+  for (let i = msgs.length - 1; i >= 0; i--) { if (msgs[i]?.role === "user") { lastUserIdx = i; break; } }
+  let start = Math.max(0, msgs.length - keepRecent);
+  // 当前用户消息必须始终在 tail 里：否则工作台会被当成新的 user 指令重新注入
+  if (lastUserIdx >= 0 && lastUserIdx < start) start = lastUserIdx;
+  let tail = msgs.slice(start).filter((m) => m?.role !== "system");
+  // 切片起点不能落在 tool 结果上：其 assistant tool-call 已被切掉会触发 "tool result has no matching call"
+  while (tail.length && tail[0]?.role === "tool") tail.shift();
+  tail = tail.map((m) => ({ ...m, content: textBlocks(m.content) }));
+  const raw = lastUserText(options?.messages);
+  const parts = splitCtx(ctxText);
+  // 稳定前缀放 system：跨轮不变时 provider 可命中前缀缓存；动态尾放当前 user。
+  if (parts.prefix) {
+    sys.push({ role: "system", content: [{ type: "text", text: "【驿呈稳定前缀·已确认】\n" + parts.prefix }] });
+  }
+  const ctxBlock = {
+    type: "text",
+    text: "【驿呈上下文·动态尾】已列事实/决策视为已确认，不要重复检查；需要原文用 id expand。\n" + parts.tail,
+  };
+  let injected = false;
+  for (let i = tail.length - 1; i >= 0; i--) {
+    if (tail[i]?.role === "user" && lastUserText([tail[i]]) === raw) {
+      tail[i] = { ...tail[i], content: [ctxBlock, ...textBlocks(tail[i].content)] };
+      injected = true;
+      break;
+    }
+  }
+  if (!injected) tail.push({ role: "user", content: [ctxBlock, { type: "text", text: raw }] });
+  return [...sys, ...tail];
+}
+
 export function apply(ctx, config = {}) {
   const stateDir = String(config.stateDir ?? path.join(config.cwd || process.cwd(), "out", "render"));
+  const renderCache = new Map(); // sid + last user id/text hash -> {ctx, at}；同一用户轮的工具循环复用
   const govLog = (m) => {
     try { fs.mkdirSync(stateDir, { recursive: true }); fs.appendFileSync(path.join(stateDir, ".gov.log"), new Date().toISOString() + " " + m + "\n"); } catch {}
   };
@@ -67,17 +158,23 @@ export function apply(ctx, config = {}) {
     return "";
   }
 
-  /** 取会话当前 messages 的工作台上下文（失败返回空串）。 */
+  /** 取会话当前 messages 的工作台上下文（失败返回空串）。同一用户轮只 render 一次。 */
   function buildContextFor(options) {
     const raw = lastUserText(options?.messages);
     if (!raw.trim()) return "";
     const sid = String(options?.sessionId ?? "");
     if (!sid) return "";
     const msgs = Array.isArray(options.messages) ? options.messages : [];
+    const cacheKey = renderCacheKey(options);
+    const cached = renderCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < 300000) {
+      govLog("cache hit chain=" + sid + " ctxlen=" + cached.ctx.length);
+      return cached.ctx;
+    }
     let iu = "", ia = "";
     for (let i = msgs.length - 1; i >= 0; i--) {
       if (msgs[i]?.role === "assistant") {
-        ia = typeof msgs[i].content === "string" ? msgs[i].content : JSON.stringify(msgs[i].content ?? "");
+        ia = assistantText(msgs[i]);
         for (let k = i - 1; k >= 0; k--) { if (msgs[k]?.role === "user") { iu = lastUserText([msgs[k]]); break; } }
         break;
       }
@@ -95,18 +192,13 @@ export function apply(ctx, config = {}) {
       if (c2 && probeCall(c2)) { ctxText = c2; govLog("probe relax ok"); }
       else { govLog("probe fail twice -> fallback raw"); return ""; }
     }
+    try {
+      const st = JSON.parse(out || "{}")?.stats;
+      if (st) govLog("render ms=" + st.render_ms + " chars=" + st.ctx_chars + " units=" + st.units);
+    } catch {}
+    renderCache.set(cacheKey, { ctx: ctxText, at: Date.now() });
+    if (renderCache.size > 50) { const k = renderCache.keys().next().value; if (k) renderCache.delete(k); }
     return ctxText;
-  }
-
-  /** 由 ctx 构造新 messages：system 保留 + 工作台 + 最近 keepRecent 条原文。 */
-  function buildMessages(options, ctxText) {
-    const msgs = Array.isArray(options.messages) ? options.messages : [];
-    const sys = msgs.filter((m) => m?.role === "system");
-    const keepRecent = Math.max(0, Number(config.keepRecent ?? 6));
-    let tail = msgs.slice(Math.max(0, msgs.length - keepRecent)).filter((m) => m?.role !== "system");
-    const raw = lastUserText(options?.messages);
-    if (!tail.length) tail = [{ role: "user", content: raw }];
-    return [...sys, { role: "user", content: "【驿呈上下文】\n" + ctxText }, ...tail];
   }
 
   // ---- 注入：包装 llm 服务的 stream（需 cordis inject ["llm"]）----
@@ -131,7 +223,7 @@ export function apply(ctx, config = {}) {
             if (purpose !== "compaction" && purpose !== "session-title" && options?.__postrenderRewritten !== true) {
               const ctxText = buildContextFor(options);
               if (ctxText) {
-                const newOpts = { ...options, messages: buildMessages(options, ctxText), __postrenderRewritten: true };
+                const newOpts = { ...options, messages: buildMessages(options, ctxText, config.keepRecent), __postrenderRewritten: true };
                 govLog("wrap chain=" + String(options?.sessionId ?? "") + " ctxlen=" + ctxText.length);
                 return orig.call(this, newOpts, ...rest);
               }
@@ -157,7 +249,7 @@ export function apply(ctx, config = {}) {
                   if (purpose !== "compaction" && purpose !== "session-title" && options?.__postrenderRewritten !== true) {
                     const ctxText = buildContextFor(options);
                     if (ctxText) {
-                      const newOpts = { ...options, messages: buildMessages(options, ctxText), __postrenderRewritten: true };
+                      const newOpts = { ...options, messages: buildMessages(options, ctxText, config.keepRecent), __postrenderRewritten: true };
                       govLog("wrap chain=" + String(options?.sessionId ?? "") + " ctxlen=" + ctxText.length);
                       return origPreparedStream(newOpts);
                     }
@@ -190,7 +282,9 @@ export function apply(ctx, config = {}) {
 
       if (options?.purpose === "compaction") {
         const msgs = Array.isArray(options.messages) ? options.messages : [];
-        const out = callApi("/fold", { chain: sid, messages: msgs, keep_recent: 0 }, 35000);
+        // 折叠必须保留最近消息：keep_recent=0 会把当前轮也折进段卡，模型下一轮无从接续
+        const keepRecent = Math.max(1, Number(config.keepRecent ?? 6));
+        const out = callApi("/fold", { chain: sid, messages: msgs, keep_recent: keepRecent }, 35000);
         let txt = "";
         try {
           const j = JSON.parse(out || "{}");

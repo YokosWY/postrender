@@ -19,7 +19,33 @@ fn token() -> &'static str {
 
 fn out_line(v: &Value) -> String { v.to_string() }
 
+/// 可选的模型版解构：OpenAI 兼容 chat completions。未配置 POSTRENDER_DECONSTRUCT_URL 时用规则版。
+fn chat_openai(url: &str, model: &str, sys: &str, msg: &str) -> Result<String, String> {
+    let body = json!({
+        "model": model,
+        "temperature": 0.2,
+        "messages": [
+            {"role": "system", "content": sys},
+            {"role": "user", "content": msg}
+        ]
+    });
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_millis(800))
+        .timeout(std::time::Duration::from_secs(30))
+        .build();
+    let mut req = agent.post(url).set("content-type", "application/json");
+    if let Ok(key) = std::env::var("POSTRENDER_DECONSTRUCT_KEY") {
+        if !key.trim().is_empty() {
+            req = req.set("authorization", &format!("Bearer {}", key));
+        }
+    }
+    let resp = req.send_string(&body.to_string()).map_err(|e| e.to_string())?;
+    let v: Value = serde_json::from_str(&resp.into_string().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    v["choices"][0]["message"]["content"].as_str().map(|s| s.to_string()).ok_or_else(|| "no choices[0].message.content".to_string())
+}
+
 fn render_json(v: &Value) -> Value {
+    let t0 = std::time::Instant::now();
     let chain = v["chain"].as_str().unwrap_or("");
     let query = v["query"].as_str().unwrap_or("");
     let iu = v["ingest_user"].as_str().unwrap_or("");
@@ -27,13 +53,34 @@ fn render_json(v: &Value) -> Value {
     if chain.is_empty() { return json!({"ok": false, "error": "empty chain"}); }
     if !iu.trim().is_empty() || !ia.trim().is_empty() {
         let round = postrender::load_units(chain).len() as u64 + 1;
-        let units = postrender::deconstruct_rule(round, iu, ia);
+        let mut units = if let Ok(url) = std::env::var("POSTRENDER_DECONSTRUCT_URL") {
+            if url.trim().is_empty() {
+                postrender::deconstruct_rule(round, iu, ia)
+            } else {
+                let chief = std::env::var("POSTRENDER_DECONSTRUCT_MODEL").unwrap_or_else(|_| "default".into());
+                let chat = |m: &str, s: &str, u: &str| chat_openai(&url, m, s, u);
+                postrender::deconstruct(&chat, &chief, round, iu, ia)
+            }
+        } else {
+            postrender::deconstruct_rule(round, iu, ia)
+        };
+        // 模型版可能漏抽/降级锚点：规则版补齐缺失的 (kind,text)，保证 constraint/open/lesson 不丢
+        for ru in postrender::deconstruct_rule(round, iu, ia) {
+            if !units.iter().any(|u| u.kind == ru.kind && u.text == ru.text) {
+                units.push(ru);
+            }
+        }
         postrender::append_units(chain, &units);
     }
     let round = postrender::load_units(chain).len() as u64 + 1;
     let budget = v["budget"].as_u64().map(|x| x as usize);
     let ctx = postrender::reconstruct_incremental_with_budget(chain, query, round, budget);
-    json!({"ok": true, "ctx": ctx})
+    json!({"ok": true, "ctx": ctx, "stats": {
+        "units": postrender::load_units(chain).len(),
+        "ctx_chars": ctx.chars().count(),
+        "render_ms": t0.elapsed().as_millis() as u64,
+        "embed_fallbacks": postrender::embed_fallbacks()
+    }})
 }
 
 fn fold_json(v: &Value) -> Value {
@@ -222,13 +269,33 @@ fn main() {
             if let Err(e) = serve(addr) { eprintln!("serve failed: {e}"); std::process::exit(1); }
         }
         Some("mcp") => mcp_run(),
+        Some("sanitize") => {
+            let chain = args.get(2).map(|s| s.as_str()).unwrap_or("all");
+            if chain == "all" {
+                let root = postrender::root();
+                let mut total = 0usize;
+                if let Ok(rd) = std::fs::read_dir(&root) {
+                    for e in rd.flatten() {
+                        if !e.path().is_dir() { continue; }
+                        if let Some(name) = e.file_name().to_str() {
+                            let n = postrender::sanitize_units(name);
+                            if n > 0 { println!("{}: {} internal artifact(s) invalidated", name, n); }
+                            total += n;
+                        }
+                    }
+                }
+                println!("total: {}", total);
+            } else {
+                println!("{}: {} internal artifact(s) invalidated", chain, postrender::sanitize_units(chain));
+            }
+        }
         Some("init") => {
             println!("postrender ready. data root: {} (env POSTRENDER_ROOT, default ./out/render)", postrender::root().display());
             println!("run: postrender serve 127.0.0.1:8138   or   postrender mcp");
         }
         _ => {
             eprintln!("postrender {} — 上下文治理引擎", env!("CARGO_PKG_VERSION"));
-            eprintln!("usage: postrender serve [addr] | postrender mcp | postrender init");
+            eprintln!("usage: postrender serve [addr] | postrender mcp | postrender sanitize [chain|all] | postrender init");
         }
     }
 }

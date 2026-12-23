@@ -171,6 +171,12 @@ fn embed_remote(s: &str) -> Result<Vec<f32>, String> {
 pub fn embed_vec(s: &str) -> Vec<f32> { embed(s) }
 
 static EMBED_FALLBACKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static AUTO_SEAL_TICK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn embed_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, Vec<f32>>> {
+    static C: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Vec<f32>>>> = std::sync::OnceLock::new();
+    C.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
 
 /// 远程 embedding 失败（退回本地哈希）的累计次数——用于发现静默降级。
 pub fn embed_fallbacks() -> usize {
@@ -178,16 +184,28 @@ pub fn embed_fallbacks() -> usize {
 }
 
 fn embed(s: &str) -> Vec<f32> {
-    if std::env::var("POSTRENDER_EMBED").ok().as_deref() == Some("0") {
-        return embed_local(s);
+    let key: String = s.chars().take(4000).collect();
+    if let Ok(m) = embed_cache().lock() {
+        if let Some(v) = m.get(&key) { return v.clone(); }
     }
-    match embed_remote(s) {
-        Ok(v) => v,
-        Err(_) => {
-            EMBED_FALLBACKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            embed_local(s)
+    let v = if std::env::var("POSTRENDER_EMBED").ok().as_deref() == Some("0") {
+        embed_local(&key)
+    } else {
+        match embed_remote(&key) {
+            Ok(v) => v,
+            Err(_) => {
+                EMBED_FALLBACKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                embed_local(&key)
+            }
         }
+    };
+    if let Ok(mut m) = embed_cache().lock() {
+        if m.len() >= 256 {
+            if let Some(k) = m.keys().next().cloned() { m.remove(&k); }
+        }
+        m.insert(key, v.clone());
     }
+    v
 }
 
 fn embed_local(s: &str) -> Vec<f32> {
@@ -214,8 +232,66 @@ fn cosine(a: &[f32], b: &[f32]) -> f32 {
     d
 }
 
+/// 清洗 assistant 输出：DSH 的 content 可能是 block 数组（含 reasoning / tool-call / tool-result）。
+/// 只保留 text 块，避免把历史推理和待执行工具片段当成“结果”解构、回注后诱发重复工具调用。
+pub fn sanitize_answer(raw: &str) -> String {
+    let s = raw.trim();
+    if !(s.starts_with('[') && s.ends_with(']')) { return s.to_string(); }
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(s) {
+        if let Some(arr) = v.as_array() {
+            // 只有“每个元素都带 type”的数组才按 block 处理，避免误删普通 JSON 文本
+            if !arr.iter().all(|b| b.get("type").and_then(|x| x.as_str()).is_some()) {
+                return s.to_string();
+            }
+            let mut parts: Vec<String> = Vec::new();
+            for b in arr {
+                match b.get("type").and_then(|x| x.as_str()).unwrap_or("") {
+                    "text" => {
+                        if let Some(t) = b.get("text").and_then(|x| x.as_str()) {
+                            if !t.trim().is_empty() { parts.push(t.to_string()); }
+                        }
+                    }
+                    // 内部块一律不进入意义单元：推理、工具调用、工具结果
+                    "reasoning" | "thinking" | "tool-call" | "tool_call" | "tool-result"
+                    | "tool_result" | "tool_use" | "tool-output" | "tool_output" => {}
+                    _ => {
+                        if let Some(t) = b.get("text").and_then(|x| x.as_str()) {
+                            if !t.trim().is_empty() { parts.push(t.to_string()); }
+                        }
+                    }
+                }
+            }
+            return parts.join("\n").trim().to_string();
+        }
+    }
+    s.to_string()
+}
+
+/// 判断一个 artifact 是否是“内部块原文”（旧数据兼容：修复前已落盘的 reasoning / tool-call）。
+fn is_internal_artifact(u: &Unit) -> bool {
+    if u.kind != "artifact" { return false; }
+    let t = u.text.trim_start();
+    if !t.starts_with('[') { return false; }
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(t) {
+        if let Some(arr) = v.as_array() {
+            return arr.iter().any(|b| {
+                matches!(
+                    b.get("type").and_then(|x| x.as_str()).unwrap_or(""),
+                    "reasoning" | "thinking" | "tool-call" | "tool_call" | "tool-result"
+                    | "tool_result" | "tool_use" | "tool-output" | "tool_output"
+                )
+            });
+        }
+    }
+    // 旧数据可能被截断（例如 take(300)），JSON 不完整：按 block 类型特征判断
+    ["reasoning", "thinking", "tool-call", "tool_call", "tool-result", "tool_result", "tool_use", "tool-output", "tool_output"]
+        .iter()
+        .any(|k| t.contains(&format!("\"type\":\"{k}\"")) || t.contains(&format!("\"type\": \"{k}\"")))
+}
+
 /// 短对话用的规则版解构（不调用模型）：intent + 关键词命中的 constraint + artifact。
 pub fn deconstruct_rule(round: u64, user: &str, answer: &str) -> Vec<Unit> {
+    let answer = sanitize_answer(answer);
     let ts = now();
     let mut out: Vec<Unit> = Vec::new();
     let mut mk = |kind: &str, text: String, importance: f64, pinned: bool| -> Unit {
@@ -232,9 +308,37 @@ pub fn deconstruct_rule(round: u64, user: &str, answer: &str) -> Vec<Unit> {
         let s = s.trim();
         if s.chars().count() >= 2
             && (s.contains("不要") || s.contains("不准") || s.contains("必须") || s.contains("不得")
+                || s.contains("不能") || s.contains("禁止") || s.contains("只能")
                 || s.contains("记住") || s.contains("不含") || s.contains("不算"))
         {
             out.push(mk("constraint", s.to_string(), 0.9, true));
+        }
+    }
+    // 规则版补 decision / open / lesson：从用户与结果里按线索词抽，避免只有 intent+artifact 的扁平工作台
+    let mut seen: std::collections::HashSet<(String, String)> = out.iter().map(|u| (u.kind.clone(), u.text.clone())).collect();
+    let mut add_kind = |kind: &str, text: &str, importance: f64| {
+        let t = text.trim().to_string();
+        let key = (kind.to_string(), t.clone());
+        if t.chars().count() >= 4 && t.chars().count() <= 200 && !seen.contains(&key) {
+            seen.insert(key);
+            out.push(mk(kind, t, importance, false));
+        }
+    };
+    for src in [user, answer.as_str()] {
+        for s in src.split(['。', '\n', '；', ';']) {
+            let s = s.trim();
+            if s.chars().count() < 4 { continue; }
+            if s.contains("决定") || s.contains("采用") || s.contains("选择") || s.contains("定为")
+                || s.contains("最终用") || s.contains("方案是") {
+                add_kind("decision", s, 0.85);
+            } else if s.contains("待办") || s.contains("待验证") || s.contains("待确认")
+                || s.contains("下一步") || s.contains("还需要") || s.contains("未完成")
+                || s.contains("后续") || s.contains("继续跟进") || s.contains("TODO") {
+                add_kind("open", s, 0.85);
+            } else if s.contains("教训") || s.contains("踩坑") || s.contains("注意")
+                || s.contains("以后") || s.contains("下次") || s.contains("经验") {
+                add_kind("lesson", s, 0.7);
+            }
         }
     }
     if !answer.trim().is_empty() {
@@ -257,8 +361,8 @@ fn file_stamp(p: &std::path::Path) -> (u64, u64) {
         Err(_) => (0, 0),
     }
 }
-fn units_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, ((u64, u64), Vec<Unit>)>> {
-    static C: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, ((u64, u64), Vec<Unit>)>>> = std::sync::OnceLock::new();
+fn units_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, ((u64, u64), std::sync::Arc<Vec<Unit>>)>> {
+    static C: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, ((u64, u64), std::sync::Arc<Vec<Unit>>)>>> = std::sync::OnceLock::new();
     C.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 fn segments_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, ((u64, u64), Vec<SegmentCard>)>> {
@@ -267,7 +371,7 @@ fn segments_cache() -> &'static std::sync::Mutex<std::collections::HashMap<Strin
 }
 
 /// 带 mtime+size 缓存的读取（同一文件未变时不重读/重解析）。
-pub fn load_units(chain_id: &str) -> Vec<Unit> {
+pub fn load_units(chain_id: &str) -> std::sync::Arc<Vec<Unit>> {
     let p = mem_path(chain_id, "units.jsonl");
     let st = file_stamp(&p);
     if st.1 > 0 {
@@ -277,8 +381,9 @@ pub fn load_units(chain_id: &str) -> Vec<Unit> {
     }
     let s = std::fs::read_to_string(&p).unwrap_or_default();
     let v: Vec<Unit> = s.lines().filter_map(|l| serde_json::from_str::<Unit>(l).ok()).collect();
-    if let Ok(mut m) = units_cache().lock() { m.insert(chain_id.to_string(), (st, v.clone())); }
-    v
+    let arc = std::sync::Arc::new(v);
+    if let Ok(mut m) = units_cache().lock() { m.insert(chain_id.to_string(), (st, arc.clone())); }
+    arc
 }
 
 fn save_units(chain_id: &str, units: &[Unit]) {
@@ -290,8 +395,23 @@ fn save_units(chain_id: &str, units: &[Unit]) {
     }
 }
 
+/// 把链内已落盘的“内部块 artifact”（reasoning / tool-call）标记为 invalid。
+/// 返回清理条数。用于修复前产生的脏数据，避免它们继续被注入。
+pub fn sanitize_units(chain_id: &str) -> usize {
+    let mut units = (*load_units(chain_id)).clone();
+    let mut n = 0usize;
+    for u in units.iter_mut() {
+        if u.status != "invalid" && is_internal_artifact(u) {
+            u.status = "invalid".into();
+            n += 1;
+        }
+    }
+    if n > 0 { save_units(chain_id, &units); }
+    n
+}
+
 pub fn append_units(chain_id: &str, new_units: &[Unit]) {
-    let mut all = load_units(chain_id);
+    let mut all = (*load_units(chain_id)).clone();
     for nu in new_units {
         // 精确重复的（同 kind+text、active）跳过
         if all.iter().any(|u| u.status != "invalid" && u.kind == nu.kind && u.text == nu.text) {
@@ -336,6 +456,7 @@ fn append_segment(chain_id: &str, card: &SegmentCard) {
 
 /// 解构：模型把本轮请求+结果拆成意义单元；失败时退化（intent + artifact）。
 pub fn deconstruct(chat: &dyn Fn(&str, &str, &str) -> Result<String, String>, chief: &str, round: u64, user: &str, answer: &str) -> Vec<Unit> {
+    let answer = sanitize_answer(answer);
     let sys = "你是上下文解构器，做本轮结束的上下文解构：把本轮请求与本轮结果拆成意义单元，输出严格 JSON：{\"units\":[{\"kind\":\"intent|constraint|decision|fact|artifact|open|lesson\",\"text\":\"...\",\"importance\":0.0-1.0,\"pinned\":true|false,\"refs\":[]}]}。constraint 必须逐字摘录用户原文（不重写）；不要编造；没有就给空数组。";
     let msg = format!("本轮用户请求：\n{}\n\n本轮结果：\n{}", user, answer.chars().take(6000).collect::<String>());
     let mut units: Vec<Unit> = Vec::new();
@@ -418,7 +539,7 @@ pub fn reconstruct(chain_id: &str, user: &str) -> String {
     let is_ack = |t: &str| -> bool {
         matches!(t.trim(), "好的" | "嗯" | "嗯嗯" | "继续" | "ok" | "OK" | "谢谢" | "收到" | "明白" | "可以" | "行")
     };
-    let mut active: Vec<Unit> = units.iter().filter(|u| alive(u) && !is_anchor(u) && !is_ack(&u.text)).cloned().collect();
+    let mut active: Vec<Unit> = units.iter().filter(|u| alive(u) && !is_anchor(u) && !is_ack(&u.text) && !is_internal_artifact(u)).cloned().collect();
     active.sort_by(|a, b| {
         let sa = cosine(&qv, &a.vec) * 2.0 + a.keywords.iter().filter(|k| qk.iter().any(|q| q == *k)).count() as f32 + a.importance as f32 * 0.1;
         let sb = cosine(&qv, &b.vec) * 2.0 + b.keywords.iter().filter(|k| qk.iter().any(|q| q == *k)).count() as f32 + b.importance as f32 * 0.1;
@@ -482,31 +603,91 @@ pub fn verify_context(chain_id: &str, ctx: &str) -> Vec<String> {
     missing
 }
 
+/// 从 query 里收集数字编号（第N轮 / 记录N / 任务N 的 N）。
+fn query_numbers(s: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for ch in s.chars() {
+        if ch.is_ascii_digit() {
+            cur.push(ch);
+        } else if !cur.is_empty() {
+            if !out.contains(&cur) { out.push(cur.clone()); }
+            cur.clear();
+        }
+    }
+    if !cur.is_empty() && !out.contains(&cur) { out.push(cur); }
+    out
+}
+
+/// 文本里是否出现“第N轮 / 记录N= / 任务N”且 N 后面不是数字（避免 1 命中 13）。
+fn has_entity(text: &str, n: &str) -> bool {
+    let keys = [
+        format!("第{}轮", n), format!("第 {} 轮", n),
+        format!("记录{}=", n), format!("任务{}", n), format!("任务 {} ", n),
+    ];
+    for key in &keys {
+        let mut start = 0usize;
+        while let Some(pos) = text[start..].find(key) {
+            let end = start + pos + key.len();
+            let next = text[end..].chars().next();
+            if next.map_or(true, |c| !c.is_ascii_digit()) { return true; }
+            start = end;
+        }
+    }
+    false
+}
+
 /// 单元检索：按 vec 余弦 + 关键词重合（用于窗口外检索，不把全量灌进上下文）。
 pub fn search_units(chain_id: &str, query: &str, k: usize) -> Vec<(String, String, f32)> {
     let qv = embed(query);
     let qk = kws(query);
     let units = load_units(chain_id);
-    let cands: Vec<&Unit> = units.iter().filter(|u| alive(u)).collect();
-    let docs: Vec<Vec<String>> = cands.iter().map(|u| kws(&u.text)).collect();
+    let nums = query_numbers(query);
+    // 普通检索只取 active；带数字实体时允许把已封存单元拉回来直接命中（跨段 expand 的兜底）
+    let cands: Vec<&Unit> = units.iter().filter(|u| {
+        (alive(u) || (!nums.is_empty() && nums.iter().any(|n| has_entity(&u.text, n))))
+            && !is_internal_artifact(u)
+    }).collect();
+    // 关键词在建单元时已算好；旧数据缺关键词才回退重算，避免每次检索把所有 unit 再切一遍
+    let docs: Vec<Vec<String>> = cands.iter()
+        .map(|u| if u.keywords.is_empty() { kws(&u.text) } else { u.keywords.clone() })
+        .collect();
     let bm = bm25(&qk, &docs);
     let bmax = bm.iter().cloned().fold(0.0f64, |a, b| a.max(b)).max(1e-6);
-    // query 里的较长 alnum token（编号/口令等）作为 exact 命中特征
+    // query 里的数字/编号 token（第 50 轮 / 记录50 / 任务1）作为 exact 命中特征
     let qtok: Vec<String> = query.split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
-        .filter(|s| s.len() >= 3).map(|s| s.to_ascii_lowercase()).collect();
+        .filter(|s| !s.is_empty()).map(|s| s.to_ascii_lowercase()).collect();
     // 多路召回：BM25 归一 + 余弦 + 关键词 + exact（数字/编号）
     let mut scored: Vec<(f32, usize)> = cands.iter().enumerate().map(|(i, u)| {
         let cos = cosine(&qv, &u.vec).max(0.0);
         let kw = u.keywords.iter().filter(|x| qk.iter().any(|q| *q == **x)).count() as f32;
         let b = ((bm.get(i).copied().unwrap_or(0.0)) / bmax) as f32;
         let lower = u.text.to_ascii_lowercase();
-        let exact = if qtok.iter().any(|n| lower.contains(n.as_str())) { 1.0 } else { 0.0 };
-        let sc = 0.35 * b + 0.30 * cos + 0.15 * (kw / (1.0 + kw)) + 0.20 * exact;
+        let exact_n = qtok.iter().filter(|n| {
+            lower.contains(&format!("第{}轮", n)) || lower.contains(&format!("第 {} 轮", n))
+                || lower.contains(&format!("任务{}", n)) || lower.contains(&format!("记录{}=", n))
+        }).count();
+        let exact = if exact_n > 0 { 1.0 } else { 0.0 };
+        let sc = 0.30 * b + 0.25 * cos + 0.10 * (kw / (1.0 + kw)) + 0.35 * exact;
         (sc, i)
     }).filter(|(sc, _)| *sc > 0.0).collect();
     scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-    scored.truncate(k);
-    scored.into_iter().map(|(sc, i)| (cands[i].id.clone(), cands[i].text.clone(), sc)).collect()
+    // 数字实体直查优先：第N轮/记录N/任务N 精确命中必须进结果，不受 BM25/余弦排序截断影响
+    let mut entity_hits: Vec<(f32, usize)> = Vec::new();
+    if !nums.is_empty() {
+        for (i, u) in cands.iter().enumerate() {
+            if nums.iter().any(|n| has_entity(&u.text, n)) {
+                entity_hits.push((1.0, i));
+            }
+        }
+    }
+    for (sc, i) in scored {
+        if !entity_hits.iter().any(|(_, j)| *j == i) {
+            entity_hits.push((sc, i));
+        }
+    }
+    entity_hits.truncate(k);
+    entity_hits.into_iter().map(|(sc, i)| (cands[i].id.clone(), cands[i].text.clone(), sc)).collect()
 }
 
 /// 段卡检索：vec 余弦 + 关键词重合。
@@ -545,7 +726,7 @@ pub fn maybe_seal(chain_id: &str, window_tokens: u64) -> Option<SegmentCard> {
         .unwrap_or_else(|| if window_tokens >= 700_000 { 0.6 } else if window_tokens >= 180_000 { 0.7 } else { 0.75 });
     let target: f64 = std::env::var("POSTRENDER_SEAL_TARGET").ok().and_then(|s| s.parse().ok()).unwrap_or(0.35);
     if window_tokens == 0 { return None; }
-    let mut units = load_units(chain_id);
+    let mut units = (*load_units(chain_id)).clone();
     // 锚点容量：超过 POSTRENDER_ANCHOR_CAP（默认 40）时，把最老的“非硬约束”锚点降级为普通 fact（可被封存），硬约束永不降级
     let anchor_cap: usize = std::env::var("POSTRENDER_ANCHOR_CAP").ok().and_then(|s| s.parse().ok()).unwrap_or(40);
     let anchor_total = units.iter().filter(|u| !u.sealed && is_anchor(u)).count();
@@ -578,15 +759,18 @@ pub fn maybe_seal(chain_id: &str, window_tokens: u64) -> Option<SegmentCard> {
         us.iter().filter(|u| !u.sealed).map(|u| estimate_tokens(&u.text) as f64).sum::<f64>()
     };
     if unsealed_tokens(&units) < wins * trigger { return None; }
-    // 选最老的非锚点未封存单元（按 t_valid）
+    // 选最老的非锚点未封存单元（按 t_valid）；单段最多 SEG_MAX_UNITS，避免一次封出巨大段卡
     let mut idxs: Vec<usize> = units.iter().enumerate().filter(|(_, u)| !u.sealed && !is_anchor(u)).map(|(i, _)| i).collect();
     idxs.sort_by_key(|&i| units[i].t_valid);
+    let seg_max: usize = std::env::var("POSTRENDER_SEG_MAX_UNITS").ok().and_then(|x| x.parse().ok()).unwrap_or(500);
+    idxs.truncate(seg_max);
     let mut picked: Vec<usize> = Vec::new();
+    let total_unsealed = unsealed_tokens(&units);
+    let mut picked_tokens = 0.0f64;
     for i in idxs {
+        picked_tokens += estimate_tokens(&units[i].text) as f64;
         picked.push(i);
-        let rest = unsealed_tokens(&units);
-        let picked_chars: f64 = picked.iter().map(|&j| units[j].text.chars().count() as f64).sum();
-        if rest - picked_chars <= wins * target { break; }
+        if total_unsealed - picked_tokens <= wins * target { break; }
     }
     if picked.is_empty() { return None; }
     let ts = now();
@@ -597,7 +781,11 @@ pub fn maybe_seal(chain_id: &str, window_tokens: u64) -> Option<SegmentCard> {
         seg_id: format!("seg-{}", load_segments(chain_id).len() + 1),
         from_round: picked.iter().map(|&i| units[i].t_valid).min().unwrap_or(ts),
         to_round: picked.iter().map(|&i| units[i].t_valid).max().unwrap_or(ts),
-        topic: texts.iter().take(2).cloned().collect::<Vec<_>>().join(" / ").chars().take(80).collect(),
+        topic: {
+            let head = texts.iter().take(3).map(|t| t.chars().take(36).collect::<String>()).collect::<Vec<_>>().join(" / ");
+            let kw = kws(&joined).iter().take(8).cloned().collect::<Vec<_>>().join(",");
+            format!("{} [{}]", head.chars().take(100).collect::<String>(), kw)
+        },
         anchors: Vec::new(),
         keywords: kws(&joined),
         vec: embed(&joined),
@@ -647,7 +835,7 @@ pub fn build_prefix(chain_id: &str) -> String {
     if !segs.is_empty() {
         s.push_str("### 历史段（会话链）
 ");
-        for c in segs.iter().take(20) {
+        for c in segs.iter().take(8) {
             s.push_str(&format!("- {} (round {}-{}): {}
 ", c.seg_id, c.from_round, c.to_round, c.topic.chars().take(120).collect::<String>()));
         }
@@ -659,7 +847,7 @@ pub fn build_prefix(chain_id: &str) -> String {
 pub fn build_tail(chain_id: &str, user: &str, from: usize) -> String {
     let units = load_units(chain_id);
     let mut s = String::new();
-    let mut newu: Vec<&Unit> = units.iter().skip(from).filter(|u| alive(u)).collect();
+    let mut newu: Vec<&Unit> = units.iter().skip(from).filter(|u| alive(u) && !is_internal_artifact(u)).collect();
     newu.sort_by_key(|u| u.t_valid);
     if !newu.is_empty() {
         s.push_str("### 本轮新增
@@ -677,20 +865,28 @@ pub fn build_tail(chain_id: &str, user: &str, from: usize) -> String {
         srel.push_str(&format!("- [{}] {}", id, text.chars().take(160).collect::<String>()));
         srel.push('\n');
         added += 1;
-        if added >= 6 { break; }
+        if added >= 4 { break; }
     }
     if !srel.is_empty() {
         s.push_str("### 相关单元
 ");
         s.push_str(&srel);
     }
-    // 事实索引（页表）：活跃非锚点单元一行一条（按重要性），让模型“知道有什么/可按 id expand”
-    let mut idx: Vec<&Unit> = units.iter().filter(|u| alive(u) && !is_anchor(u)).collect();
-    idx.sort_by(|a, b| b.importance.partial_cmp(&a.importance).unwrap_or(std::cmp::Ordering::Equal));
+    // 事实索引（页表）：相关单元优先，其次按新旧（旧索引按 importance 排序，长会话会把最早 10 条永远顶在前面）
+    let idx_max: usize = std::env::var("POSTRENDER_FACT_INDEX_MAX").ok().and_then(|x| x.parse().ok()).unwrap_or(10);
+    let rel_ids: Vec<String> = relu.iter().map(|(id, _, _)| id.clone()).collect();
+    let mut idx: Vec<&Unit> = units.iter().filter(|u| alive(u) && !is_anchor(u) && !is_internal_artifact(u)).collect();
+    idx.sort_by(|a, b| {
+        let ra = rel_ids.iter().position(|x| x == &a.id).map(|p| p as i32).unwrap_or(9999);
+        let rb = rel_ids.iter().position(|x| x == &b.id).map(|p| p as i32).unwrap_or(9999);
+        ra.cmp(&rb)
+            .then_with(|| b.t_valid.cmp(&a.t_valid))
+            .then_with(|| b.importance.partial_cmp(&a.importance).unwrap_or(std::cmp::Ordering::Equal))
+    });
     if !idx.is_empty() {
-        s.push_str("### 事实索引（按重要性；id 可 expand）
+        s.push_str("### 事实索引（相关优先 + 新近；id 可 expand）
 ");
-        for u in idx.iter().take(60) {
+        for u in idx.iter().take(idx_max) {
             s.push_str(&format!("- [{}] {} (id={})
 ", u.kind, u.text.chars().take(60).collect::<String>(), u.id));
         }
@@ -705,7 +901,7 @@ pub fn build_tail(chain_id: &str, user: &str, from: usize) -> String {
         }
     }
     if let Some((id, _, sc)) = rel.first() {
-        if *sc > 0.5 {
+        if *sc > 0.7 {
             if let Some(txt) = expand_segment(chain_id, id) {
                 s.push_str("### 相关段原文（auto-expand）
 ");
@@ -720,8 +916,20 @@ pub fn build_tail(chain_id: &str, user: &str, from: usize) -> String {
 /// 增量版重构：稳定前缀跨轮不变（命中前缀缓存），只把增量放尾部；只在阈值/封存变化时重建前缀。
 pub fn reconstruct_incremental_with_budget(chain_id: &str, user: &str, round: u64, budget_override: Option<usize>) -> String {
     let units = load_units(chain_id);
+    if units.is_empty() {
+        let segs = load_segments(chain_id);
+        if segs.is_empty() { return String::new(); }
+    }
+    // 可选：不依赖 compaction 的定期封存，防止长会话锚点/非锚点无限增长
+    if std::env::var("POSTRENDER_AUTO_SEAL").ok().as_deref() == Some("1") {
+        let every: usize = std::env::var("POSTRENDER_AUTO_SEAL_EVERY").ok().and_then(|x| x.parse().ok()).unwrap_or(1);
+        let tick = AUTO_SEAL_TICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        if every == 0 || tick % every == 0 {
+            let win: u64 = std::env::var("POSTRENDER_WINDOW_TOKENS").ok().and_then(|x| x.parse().ok()).unwrap_or(100_000);
+            let _ = maybe_seal(chain_id, win);
+        }
+    }
     let segs = load_segments(chain_id);
-    if units.is_empty() && segs.is_empty() { return String::new(); }
     let rebuild_rounds: u64 = std::env::var("POSTRENDER_CTX_REBUILD_ROUNDS").ok().and_then(|x| x.parse().ok()).unwrap_or(10);
     let sealed = segs.len();
     let st = load_ctx(chain_id);
@@ -759,12 +967,24 @@ pub fn reconstruct_incremental_with_budget(chain_id: &str, user: &str, round: u6
 }
 
 
+/// 从 DSH 消息里取纯文本：block 数组只取 text 块，跳过 reasoning / tool-call / tool-result。
+fn message_text(m: &serde_json::Value) -> String {
+    match m.get("content") {
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(serde_json::Value::Array(arr)) => arr.iter()
+            .filter(|b| b.get("type").and_then(|x| x.as_str()) == Some("text"))
+            .filter_map(|b| b.get("text").and_then(|x| x.as_str()).map(|s| s.to_string()))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
 /// 窗口折叠：把 messages 里最老的会话折叠成「锚点块 + 段卡 + 最近消息」。
 /// 返回 (折叠后的 messages, 折叠前估算 tokens, 折叠后估算 tokens)。
 pub fn fold_messages(chain_id: &str, messages: &[serde_json::Value], keep_recent: usize) -> (Vec<serde_json::Value>, usize, usize) {
     let text_all = |ms: &[serde_json::Value]| -> String {
-        ms.iter().filter_map(|m| m["content"].as_str()).collect::<Vec<_>>().join("
-")
+        ms.iter().map(message_text).collect::<Vec<_>>().join("\n")
     };
     let before = estimate_tokens(&text_all(messages));
     let n = messages.len();
@@ -775,18 +995,18 @@ pub fn fold_messages(chain_id: &str, messages: &[serde_json::Value], keep_recent
     let mut i = 0usize;
     let mut round = 0u64;
     while i < head.len() {
-        let u = head[i]["content"].as_str().unwrap_or("");
+        let u = message_text(&head[i]);
         let a = if i + 1 < head.len() && head[i + 1]["role"].as_str() == Some("assistant") {
-            head[i + 1]["content"].as_str().unwrap_or("")
-        } else { "" };
+            message_text(&head[i + 1])
+        } else { String::new() };
         if !u.trim().is_empty() || !a.trim().is_empty() {
             round += 1;
-            let units = deconstruct_rule(round, u, a);
+            let units = deconstruct_rule(round, &u, &a);
             append_units(chain_id, &units);
         }
         i += if head.get(i + 1).map(|m| m["role"].as_str() == Some("assistant")).unwrap_or(false) { 2 } else { 1 };
     }
-    let _ = maybe_seal(chain_id, 1);
+    let _ = maybe_seal(chain_id, before.max(1) as u64);
     let units = load_units(chain_id);
     let anchors: Vec<Unit> = units.iter().filter(|u| alive(u) && is_anchor(u)).cloned().collect();
     let segs = load_segments(chain_id);
@@ -846,4 +1066,67 @@ pub fn probe_query(chain_id: &str, ctx: &str, query: &str) -> serde_json::Value 
 
 pub fn reconstruct_incremental(chain_id: &str, user: &str, round: u64) -> String {
     reconstruct_incremental_with_budget(chain_id, user, round, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk(kind: &str, text: &str) -> Unit {
+        Unit {
+            id: "u-1".into(), kind: kind.into(), text: text.into(), refs: vec![],
+            importance: 0.5, status: "active".into(), t_valid: 0, pinned: false,
+            sealed: false, keywords: vec![], vec: vec![], scope: String::new(), expires_at: 0,
+        }
+    }
+
+    #[test]
+    fn sanitize_keeps_only_text_blocks() {
+        let raw = r#"[{"type":"reasoning","text":"think hard"},{"type":"text","text":"最终答复"},{"type":"tool-call","id":"call_1","name":"ops_bash","arguments":"{}"},{"type":"tool-result","text":"ok"}]"#;
+        assert_eq!(sanitize_answer(raw), "最终答复");
+    }
+
+    #[test]
+    fn sanitize_leaves_plain_text_and_untyped_json() {
+        assert_eq!(sanitize_answer("普通回答"), "普通回答");
+        assert_eq!(sanitize_answer(r#"[1,2,3]"#), "[1,2,3]");
+        assert_eq!(sanitize_answer(r#"[{"a":1}]"#), r#"[{"a":1}]"#);
+    }
+
+    #[test]
+    fn internal_artifact_detected() {
+        assert!(is_internal_artifact(&mk("artifact", r#"[{"type":"reasoning","text":"x"}]"#)));
+        assert!(is_internal_artifact(&mk("artifact", r#"[{"type":"tool-call","id":"c1"}]"#)));
+        assert!(!is_internal_artifact(&mk("artifact", "普通产出")));
+        assert!(!is_internal_artifact(&mk("intent", r#"[{"type":"reasoning","text":"x"}]"#)));
+    }
+
+    #[test]
+    fn rule_deconstruct_skips_reasoning_only_answer() {
+        let raw = r#"[{"type":"reasoning","text":"I should run a tool"},{"type":"tool-call","id":"call_1","name":"ops_bash","arguments":"{}"}]"#;
+        let units = deconstruct_rule(1, "看一下进度", raw);
+        assert_eq!(units.iter().filter(|u| u.kind == "artifact").count(), 0);
+        assert_eq!(units.iter().filter(|u| u.kind == "intent").count(), 1);
+    }
+
+    #[test]
+    fn rule_deconstruct_extracts_cannot_as_constraint() {
+        let units = deconstruct_rule(1, "记住：不能调用云端模型。", "");
+        assert_eq!(units.iter().filter(|u| u.kind == "constraint").count(), 1);
+    }
+
+    #[test]
+    fn rule_deconstruct_extracts_decision_open_lesson() {
+        let units = deconstruct_rule(1, "我们决定采用 Rust 实现。下一步待验证缓存。踩坑：注意不要直接改 options。", "");
+        assert_eq!(units.iter().filter(|u| u.kind == "decision").count(), 1);
+        assert_eq!(units.iter().filter(|u| u.kind == "open").count(), 1);
+        assert_eq!(units.iter().filter(|u| u.kind == "lesson").count(), 1);
+    }
+
+    #[test]
+    fn entity_match_respects_number_boundaries() {
+        assert!(has_entity("第 3 轮：请处理任务3", "3"));
+        assert!(!has_entity("第 13 轮：请处理任务13", "1"));
+        assert!(has_entity("记录50=值50", "50"));
+    }
 }
