@@ -1,0 +1,245 @@
+{
+  "model": "deepseek-flash",
+  "tasks": 10,
+  "control_correct": 10,
+  "treat_correct": 10,
+  "by_category": {
+    "constraint": {
+      "n": 3,
+      "control": 3,
+      "treat": 3
+    },
+    "early-fact": {
+      "n": 1,
+      "control": 1,
+      "treat": 1
+    },
+    "latest-decision": {
+      "n": 1,
+      "control": 1,
+      "treat": 1
+    },
+    "lesson": {
+      "n": 1,
+      "control": 1,
+      "treat": 1
+    },
+    "multi-fact": {
+      "n": 1,
+      "control": 1,
+      "treat": 1
+    },
+    "open": {
+      "n": 1,
+      "control": 1,
+      "treat": 1
+    },
+    "single-fact": {
+      "n": 2,
+      "control": 2,
+      "treat": 2
+    }
+  },
+  "control_tokens": 13324.4,
+  "treat_tokens": 1663.1,
+  "rows": [
+    {
+      "category": "constraint",
+      "query": "预算上限是多少？",
+      "expected": [
+        "4000"
+      ],
+      "control": {
+        "text": "4000字",
+        "prompt_tokens": 13322,
+        "cached_tokens": 0,
+        "correct": true
+      },
+      "treat": {
+        "text": "4000字",
+        "prompt_tokens": 1653,
+        "cached_tokens": 0,
+        "correct": true
+      }
+    },
+    {
+      "category": "constraint",
+      "query": "必须在哪里运行？",
+      "expected": [
+        "本地"
+      ],
+      "control": {
+        "text": "本地运行",
+        "prompt_tokens": 13322,
+        "cached_tokens": 13184,
+        "correct": true
+      },
+      "treat": {
+        "text": "本地",
+        "prompt_tokens": 1669,
+        "cached_tokens": 896,
+        "correct": true
+      }
+    },
+    {
+      "category": "constraint",
+      "query": "能不能调用云端模型？",
+      "expected": [
+        "不得",
+        "不能",
+        "不调用"
+      ],
+      "control": {
+        "text": "不能",
+        "prompt_tokens": 13323,
+        "cached_tokens": 13184,
+        "correct": true
+      },
+      "treat": {
+        "text": "不能",
+        "prompt_tokens": 1661,
+        "cached_tokens": 896,
+        "correct": true
+      }
+    },
+    {
+      "category": "latest-decision",
+      "query": "当前采用的方案是什么？",
+      "expected": [
+        "方案B"
+      ],
+      "control": {
+        "text": "方案B",
+        "prompt_tokens": 13323,
+        "cached_tokens": 13184,
+        "correct": true
+      },
+      "treat": {
+        "text": "方案B",
+        "prompt_tokens": 1667,
+        "cached_tokens": 896,
+        "correct": true
+      }
+    },
+    {
+      "category": "single-fact",
+      "query": "第 120 轮的记录值是多少？",
+      "expected": [
+        "值120",
+        "120"
+      ],
+      "control": {
+        "text": "值120",
+        "prompt_tokens": 13327,
+        "cached_tokens": 13184,
+        "correct": true
+      },
+      "treat": {
+        "text": "值120",
+        "prompt_tokens": 1661,
+        "cached_tokens": 896,
+        "correct": true
+      }
+    },
+    {
+      "category": "single-fact",
+      "query": "第 250 轮的记录值是多少？",
+      "expected": [
+        "值250",
+        "250"
+      ],
+      "control": {
+        "text": "值250",
+        "prompt_tokens": 13327,
+        "cached_tokens": 13184,
+        "correct": true
+      },
+      "treat": {
+        "text": "值250",
+        "prompt_tokens": 1676,
+        "cached_tokens": 896,
+        "correct": true
+      }
+    },
+    {
+      "category": "multi-fact",
+      "query": "请列出第 10、20、30 轮的记录值。",
+      "expected": [
+        "值10",
+        "值20",
+        "值30"
+      ],
+      "control": {
+        "text": "值10、值20、值30",
+        "prompt_tokens": 13332,
+        "cached_tokens": 13184,
+        "correct": true
+      },
+      "treat": {
+        "text": "10=值10，20=值20，30=值30",
+        "prompt_tokens": 1668,
+        "cached_tokens": 896,
+        "correct": true
+      }
+    },
+    {
+      "category": "open",
+      "query": "待验证的事项是什么？",
+      "expected": [
+        "缓存命中率"
+      ],
+      "control": {
+        "text": "新缓存命中率",
+        "prompt_tokens": 13323,
+        "cached_tokens": 13184,
+        "correct": true
+      },
+      "treat": {
+        "text": "旧缓存、新缓存命中率",
+        "prompt_tokens": 1669,
+        "cached_tokens": 896,
+        "correct": true
+      }
+    },
+    {
+      "category": "lesson",
+      "query": "踩坑教训是什么？",
+      "expected": [
+        "options"
+      ],
+      "control": {
+        "text": "不要直接改 options。",
+        "prompt_tokens": 13323,
+        "cached_tokens": 13184,
+        "correct": true
+      },
+      "treat": {
+        "text": "注意不要直接改 options",
+        "prompt_tokens": 1659,
+        "cached_tokens": 896,
+        "correct": true
+      }
+    },
+    {
+      "category": "early-fact",
+      "query": "最早的任务是什么？",
+      "expected": [
+        "任务1",
+        "任务 1",
+        "1"
+      ],
+      "control": {
+        "text": "任务1",
+        "prompt_tokens": 13322,
+        "cached_tokens": 13184,
+        "correct": true
+      },
+      "treat": {
+        "text": "任务1",
+        "prompt_tokens": 1648,
+        "cached_tokens": 896,
+        "correct": true
+      }
+    }
+  ]
+}
