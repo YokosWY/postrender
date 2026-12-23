@@ -42,8 +42,8 @@ cost = miss_tokens × 1 + cached_tokens × 0.02 + output_tokens × 4   # 空闲�
 `dsh-plugin/lib/index.js` 已实现：
 
 - 从 `llm.stream` 的 `usage` chunk 读取 `inputTokens` / `cacheReadTokens`（兼容 `prompt_cache_hit_tokens`）。
-- 下一轮若 `cacheReadTokens / inputTokens >= cacheHotRatio`（默认 0.85）且历史 ≤ `bypassHistoryChars`（默认 20000 字符），**直接返回空 ctx，走全量历史**。
-- 否则走 Workbench；`costRouter:false` 可关闭。
+- 每次 render 出 ctx 后，按最近一次 usage 的缓存率估算 `control` 与 `workbench` 的输入成本（中文约 0.55 token/char，workbench 缓存率按 30% 保守估计），选成本低的一侧；选 control 时直接返回空 ctx，不注入工作台。
+- `costRouter:false` 可关闭。
 
 两种缓存状态下的实际成本：
 
@@ -55,6 +55,8 @@ cost = miss_tokens × 1 + cached_tokens × 0.02 + output_tokens × 4   # 空闲�
 | 200 轮 cache-cold | 0.0076884 元 | 0.0007351 元 | **Workbench（省 10.46×）** |
 
 即：**全局最优不是固定用哪一个，而是按 cache heat 路由**；cache-hot 时原对照更便宜，cache-cold/超窗时 Workbench 才真正省钱。
+
+真实 04632603 大会话验证（324 轮、362,928 字符）见 `report-real-session.md`：Workbench token -97.3%、延迟 -33.5%；按路由选 Control/Workbench 后总输入成本比全用 Control 低 32.7%。
 
 ### 3. Checkpoint Snapshot（缓存冷时用）
 

@@ -87,12 +87,12 @@ MCP 工具：`postrender_context`（注入工作台）、`postrender_fold`（窗
 - 解构只吃 assistant 的 `text` 块：`reasoning` / `tool-call` / `tool-result` 一律不落为意义单元，避免历史推理和“待执行工具”片段回注后诱发重复工具调用。
 - 旧数据可用 `postrender sanitize all` 清理（内部块 artifact 标 `invalid`，原文保留可审计）。
 - 同一用户轮只重构一次：工具循环复用缓存的工作台，不每一步重新 `/render`；工作台并入当前 user 消息，不新增一条“用户指令”。
-- `costRouter` 默认开启：上轮 `cacheReadTokens / inputTokens >= 0.85` 且历史 ≤20000 字符时，直接走全量历史，避免为省 token 反而多花钱；`costRouter:false` 可关闭。
+- `costRouter` 默认开启：读取上轮 usage，按最近缓存率估算 control 与 workbench 的输入成本，选成本低的一侧；`costRouter:false` 可关闭。
 - 默认工作台预算 4000 字；追求低延迟可设 `POSTRENDER_CTX_BUDGET=2500`，并把 `POSTRENDER_FACT_INDEX_MAX` 降到 10–15。
 
 ## 流程优化 bench
 
-`bench/flow-opt-20261223/`：200/400 轮长会话增长、12k 单元性能、5 条硬约束召回、8 题质量回归；`bench.py` 产结果，`check.py` 做门槛（回归即非 0）。第二轮封存/并发 bench 见 `bench_v2.py`、`bench_concurrency.py`、`check_v2.py`；第三轮 auto-seal/并发/模型解构见 `bench_v3.py`、`report-v3.md`；A/B 对照见 `ab_test.py`、`report-ab.md`；第四轮缓存友好注入见 `report-v4.md`；第五轮去重+本模型 A/B 见 `report-v5.md`；第六轮真实分段 A/B（选整体最优）见 `ab_realistic.py`、`report-v6.md`；全局词元/金额成本见 `cost_model.py`、`report-cost.md`；本模型 DeepSeek 实测见 `report-deepseek.md`。报告汇总：`report.md` / `report-v2.md` / `report-v3.md` / `report-v4.md` / `report-v5.md` / `report-v6.md` / `report-cost.md`。
+`bench/flow-opt-20261223/`：200/400 轮长会话增长、12k 单元性能、5 条硬约束召回、8 题质量回归；`bench.py` 产结果，`check.py` 做门槛（回归即非 0）。第二轮封存/并发 bench 见 `bench_v2.py`、`bench_concurrency.py`、`check_v2.py`；第三轮 auto-seal/并发/模型解构见 `bench_v3.py`、`report-v3.md`；A/B 对照见 `ab_test.py`、`report-ab.md`；第四轮缓存友好注入见 `report-v4.md`；第五轮去重+本模型 A/B 见 `report-v5.md`；第六轮真实分段 A/B（选整体最优）见 `ab_realistic.py`、`report-v6.md`；全局词元/金额成本见 `cost_model.py`、`report-cost.md`；真实 324 轮大会话见 `ab_real_session.py`、`report-real-session.md`；本模型 DeepSeek 实测见 `report-deepseek.md`。报告汇总：`report.md` / `report-v2.md` / `report-v3.md` / `report-v4.md` / `report-v5.md` / `report-v6.md` / `report-cost.md` / `report-real-session.md`。
 
 ## 数据布局
 

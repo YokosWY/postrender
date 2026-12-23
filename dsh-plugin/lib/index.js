@@ -223,10 +223,19 @@ export function apply(ctx, config = {}) {
     return "";
   }
 
-  /** 成本路由：上轮缓存命中率高且历史不算太长时，保留全量历史，不用工作台。 */
-  function shouldBypassForCost(msgs, sid) {
-    if (config.costRouter === false || config.costRouter === "off") return false;
-    return shouldBypassUsage(lastUsage.get(sid), historyText(msgs).length, config);
+  /** 成本路由：估算 control 全历史 vs workbench ctx 的实际输入成本，选小的。 */
+  function shouldUseWorkbenchByCost(msgs, ctxText, sid) {
+    if (config.costRouter === false || config.costRouter === "off") return true;
+    const u = lastUsage.get(sid);
+    if (!u) return true;
+    const hChars = historyText(msgs).length;
+    // 中文约 0.55 token/char；workbench 缓存率按 30% 保守估计
+    const hTok = hChars * 0.55;
+    const wTok = String(ctxText || "").length * 0.55;
+    const r = Math.max(0, Math.min(1, u.ratio || 0));
+    const controlCost = hTok * (1 - r) + hTok * r * 0.02;
+    const workCost = wTok * 0.7 + wTok * 0.3 * 0.02;
+    return workCost < controlCost;
   }
 
   /** 取会话当前 messages 的工作台上下文（失败返回空串）。同一用户轮只 render 一次。 */
@@ -236,11 +245,6 @@ export function apply(ctx, config = {}) {
     const sid = String(options?.sessionId ?? "");
     if (!sid) return "";
     const msgs = Array.isArray(options.messages) ? options.messages : [];
-    if (shouldBypassForCost(msgs, sid)) {
-      const u = lastUsage.get(sid);
-      govLog("cost bypass chain=" + sid + " ratio=" + (u ? u.ratio.toFixed(3) : "?") + " chars=" + historyText(msgs).length);
-      return "";
-    }
     const cacheKey = renderCacheKey(options);
     const cached = renderCache.get(cacheKey);
     if (cached && Date.now() - cached.at < 300000) {
@@ -272,6 +276,12 @@ export function apply(ctx, config = {}) {
       const st = JSON.parse(out || "{}")?.stats;
       if (st) govLog("render ms=" + st.render_ms + " chars=" + st.ctx_chars + " units=" + st.units);
     } catch {}
+    if (!shouldUseWorkbenchByCost(msgs, ctxText, sid)) {
+      const u = lastUsage.get(sid);
+      govLog("cost pick=control chain=" + sid + " cacheRatio=" + (u ? u.ratio.toFixed(3) : "?") + " histChars=" + historyText(msgs).length + " ctxChars=" + ctxText.length);
+      return "";
+    }
+    govLog("cost pick=workbench chain=" + sid + " histChars=" + historyText(msgs).length + " ctxChars=" + ctxText.length);
     renderCache.set(cacheKey, { ctx: ctxText, at: Date.now() });
     if (renderCache.size > 50) { const k = renderCache.keys().next().value; if (k) renderCache.delete(k); }
     return ctxText;
