@@ -847,6 +847,7 @@ pub fn build_prefix(chain_id: &str) -> String {
 pub fn build_tail(chain_id: &str, user: &str, from: usize) -> String {
     let units = load_units(chain_id);
     let mut s = String::new();
+    let mut shown_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut newu: Vec<&Unit> = units.iter().skip(from).filter(|u| alive(u) && !is_internal_artifact(u)).collect();
     newu.sort_by_key(|u| u.t_valid);
     if !newu.is_empty() {
@@ -855,6 +856,7 @@ pub fn build_tail(chain_id: &str, user: &str, from: usize) -> String {
         for u in newu.iter().take(12) {
             s.push_str(&format!("- [{}] {}
 ", u.kind, u.text.chars().take(200).collect::<String>()));
+            shown_ids.insert(u.id.clone());
         }
     }
     let relu = search_units(chain_id, user, 10);
@@ -864,6 +866,7 @@ pub fn build_tail(chain_id: &str, user: &str, from: usize) -> String {
         if *sc <= 0.0 { continue; }
         srel.push_str(&format!("- [{}] {}", id, text.chars().take(160).collect::<String>()));
         srel.push('\n');
+        shown_ids.insert(id.clone());
         added += 1;
         if added >= 4 { break; }
     }
@@ -875,7 +878,9 @@ pub fn build_tail(chain_id: &str, user: &str, from: usize) -> String {
     // 事实索引（页表）：相关单元优先，其次按新旧（旧索引按 importance 排序，长会话会把最早 10 条永远顶在前面）
     let idx_max: usize = std::env::var("POSTRENDER_FACT_INDEX_MAX").ok().and_then(|x| x.parse().ok()).unwrap_or(10);
     let rel_ids: Vec<String> = relu.iter().map(|(id, _, _)| id.clone()).collect();
-    let mut idx: Vec<&Unit> = units.iter().filter(|u| alive(u) && !is_anchor(u) && !is_internal_artifact(u)).collect();
+    let mut idx: Vec<&Unit> = units.iter()
+        .filter(|u| alive(u) && !is_anchor(u) && !is_internal_artifact(u) && !shown_ids.contains(&u.id))
+        .collect();
     idx.sort_by(|a, b| {
         let ra = rel_ids.iter().position(|x| x == &a.id).map(|p| p as i32).unwrap_or(9999);
         let rb = rel_ids.iter().position(|x| x == &b.id).map(|p| p as i32).unwrap_or(9999);

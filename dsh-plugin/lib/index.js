@@ -67,6 +67,12 @@ function textBlocks(content) {
   return [];
 }
 
+/** 去掉历史 assistant 的 reasoning/thinking 块：只保留最终文本和工具协议块。 */
+export function stripReasoning(blocks) {
+  if (!Array.isArray(blocks)) return [];
+  return blocks.filter((b) => !(b && (b.type === "reasoning" || b.type === "thinking")));
+}
+
 /** 把 /render 的 ctx 切成稳定前缀（锚点+段卡）与动态尾（相关/事实索引/段）。 */
 export function splitCtx(ctx) {
   const markers = ["### 本轮新增", "### 相关单元", "### 事实索引", "### 相关段"];
@@ -92,7 +98,7 @@ export function buildMessages(options, ctxText, keepRecentArg = 6) {
   let tail = msgs.slice(start).filter((m) => m?.role !== "system");
   // 切片起点不能落在 tool 结果上：其 assistant tool-call 已被切掉会触发 "tool result has no matching call"
   while (tail.length && tail[0]?.role === "tool") tail.shift();
-  tail = tail.map((m) => ({ ...m, content: textBlocks(m.content) }));
+  tail = tail.map((m) => ({ ...m, content: stripReasoning(textBlocks(m.content)) }));
   const raw = lastUserText(options?.messages);
   const parts = splitCtx(ctxText);
   // 稳定前缀放 system：跨轮不变时 provider 可命中前缀缓存；动态尾放当前 user。
