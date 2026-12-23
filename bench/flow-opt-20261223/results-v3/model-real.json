@@ -1,0 +1,16 @@
+{
+  "ok": true,
+  "kinds": [
+    "decision",
+    "fact",
+    "fact",
+    "intent",
+    "decision",
+    "open",
+    "lesson",
+    "open",
+    "artifact"
+  ],
+  "elapsed_ms": 4071.5,
+  "ctx_chars": 470
+}

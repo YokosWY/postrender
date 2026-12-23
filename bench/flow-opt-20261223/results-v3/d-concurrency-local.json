@@ -1,0 +1,9 @@
+{
+  "case": "d-concurrency",
+  "threads": 20,
+  "requests": 100,
+  "errors": 0,
+  "p50_ms": 388.4,
+  "p95_ms": 632.0,
+  "max_ms": 681.2
+}

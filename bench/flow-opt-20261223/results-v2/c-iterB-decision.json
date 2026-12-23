@@ -1,0 +1,19 @@
+{
+  "c": {
+    "case": "c-fold",
+    "messages": 120,
+    "segments": 1,
+    "seg_units": [
+      75
+    ],
+    "units_total": 118,
+    "units_sealed": 75,
+    "units_active": 43,
+    "anchors": 2,
+    "anchors_sealed": 0,
+    "tokens_before": 5715,
+    "tokens_after": 306,
+    "expand_ok": 1,
+    "out_messages": 6
+  }
+}
