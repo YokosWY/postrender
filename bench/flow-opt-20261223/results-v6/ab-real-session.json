@@ -1,0 +1,70 @@
+{
+  "rows": 324,
+  "points": [
+    100,
+    200,
+    323
+  ],
+  "control_tokens": 142554,
+  "treat_tokens": 3888.3,
+  "control_latency": 3396.2,
+  "treat_latency": 2259.9,
+  "control_cached": 142336,
+  "treat_cached": 1322.7,
+  "rows_out": [
+    {
+      "round": 100,
+      "query": "1.增加人控开关，分两个选项（关闭/开启）让人自己选择开不开中枢系统\n2.主控模型和正常情况下的模型作用相同，中枢模型是处理调度遇到的问题（和主控有一样的上下文，核心是避免污染主控）也就是监管作用\n3.智能体现阶段只用DSH这一个",
+      "control": {
+        "text": "1. 人控开关：新增，两档「关闭 / 开启」，用户自选；默认关。\n2. 模型分工：主控 = 与常态模型同职（对用户）；中枢模型 = 独立调用、同上下文，只做调度监管，避免污染主控。\n3. 智能体范围：现阶段仅 DSH，其他端冻结。",
+        "latency_ms": 2073.3,
+        "prompt_tokens": 80497,
+        "cached_tokens": 80256
+      },
+      "treat": {
+        "text": "1. 开关：按会话链生效，链开始时选一次，选项为「关闭 / 开启」\n2. 主控模型：与正常情况作用相同；中枢模型：处理调度问题，与主控同上下文，核心是避免污染主控，起监管作用\n3. 智能体端：现阶段只用 DSH 一个",
+        "latency_ms": 1993.6,
+        "prompt_tokens": 4599,
+        "cached_tokens": 1280
+      },
+      "control_chars": 141799,
+      "treat_chars": 3865
+    },
+    {
+      "round": 200,
+      "query": "你动手完善这部分，做完后实测下",
+      "control": {
+        "text": "**已完成（关键值）**\n\n- 评分表结构：`model, domain, quality(0–1), benchmark, raw_value, scale, source(official|arena|measured|inherited), source_url, measured_at, n, confidence, version`\n- 领域→benchmark 映射：code→SWE-bench Verified/Terminal-Bench；reasoning→GPQA Diamond/HLE；math→AIME；general_qa→MMLU-Pro；chat/writing→LMArena(BT)；tool_use→BFCL/τ³；long_context→RULER/LongMemEval；translation→WMT/Flores\n- 归一化：同榜内 percentile → 0–1；LMArena 用 BT 胜率 `1/(1+10^((Ra−Rb)/400))`\n- 缺失策略：`unknown` 不排序（保留）；族继承 → `auto/*` 等路由组继承族分，`confidence × 0.7`\n- 老化：90 天半衰，旧分降权并触发复测\n- 选源评测口径（RouterBench）：oracle / 驿选源 / 固定最强 / 随机 四线并比；级联判官错误率阈值 >0.1 开始退化、>0.2 崩溃\n\n**实测关键值**\n\n- `scores.domains.json`：已补 source/measured_at 字段；官方口径可核验条目 **1** 条（DeepSeek V4.1 Flash 1017 · DeepSWE 77.0 → 0.77），其余 **manual-estimate**\n- 搜索 API 免费额度：**HTTP 402（耗尽）** → 本轮无法抓取 GLM-5.3 / Kimi K3 / MiniMax M4 官方分\n- bge-m3 语义召回（codearts 3 轮约束 probe）：`cos = 0.968`，字面召回命中\n- deveco 源同测：第 2 轮 **429** 失败 → 该组无有效样本\n- `cargo test --offline`：**41 passed**\n\n**未拿到**\n- 官方 benchmark 完整分表（需 model card 或公开榜人工采集；搜索额度恢复后可继续）\n- RouterBench 四线对比尚未在驿内跑（需新评测脚本）",
+        "latency_ms": 5141.2,
+        "prompt_tokens": 147303,
+        "cached_tokens": 147072
+      },
+      "treat": {
+        "text": "无法执行：当前会话未提供文件写入/命令执行工具；未改动、未实测。",
+        "latency_ms": 2897.4,
+        "prompt_tokens": 4516,
+        "cached_tokens": 1280
+      },
+      "control_chars": 263187,
+      "treat_chars": 3326
+    },
+    {
+      "round": 323,
+      "query": "我好像找到驿呈的问题，他会导致会话调用工具明显变多",
+      "control": {
+        "text": "关键值：**是。驿呈会导致会话工具调用数明显上升。**",
+        "latency_ms": 2974.0,
+        "prompt_tokens": 199862,
+        "cached_tokens": 199680
+      },
+      "treat": {
+        "text": "已记录：驿呈 → 工具调用明显增多（待验证）",
+        "latency_ms": 1888.7,
+        "prompt_tokens": 2550,
+        "cached_tokens": 1408
+      },
+      "control_chars": 365356,
+      "treat_chars": 3645
+    }
+  ]
+}
