@@ -1,7 +1,7 @@
-# 真实大会话注入级 A/B：04632603
+# 真实 324 轮大会话：注入级 A/B
 
 日期：2026-12-23  
-数据源：`tmp/session046.jsonl`（真实 DSH 会话，324 个真实 user/assistant 轮次，文本 362,928 字符）  
+数据源：本地真实 DSH 会话（session id 已隐去；324 个真实 user/assistant 轮次，文本 362,928 字符）  
 模型：DeepSeek V4.1 Flash（`deepseek-flash`，reasoning_effort=low，max_tokens=2048）  
 方法：在 100/200/323 轮处，用**当时真实历史**做 Control；Workbench 用 postrender 当前工作台（稳定前缀 system + 动态尾 user）。
 

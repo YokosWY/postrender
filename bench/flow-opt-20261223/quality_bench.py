@@ -10,7 +10,11 @@ DEEPSEEK = "https://api.deepseek.com/v1/chat/completions"
 
 def key():
     if os.environ.get("DEEPSEEK_API_KEY"): return os.environ["DEEPSEEK_API_KEY"]
-    for line in pathlib.Path(r"D:\AI\DSH-NEXT\.credentials.yaml").read_text(encoding="utf-8").splitlines():
+    home = os.environ.get("DSH_HOME")
+    if not home: return ""
+    p = pathlib.Path(home) / ".credentials.yaml"
+    if not p.exists(): return ""
+    for line in p.read_text(encoding="utf-8").splitlines():
         if line.strip().startswith("DEEPSEEK_API_KEY:"):
             return line.split(":", 1)[1].strip().strip("\"'")
     return ""

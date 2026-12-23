@@ -18,23 +18,60 @@ pub struct ToolEntry {
 }
 
 fn catalog_path() -> Option<PathBuf> {
-    std::env::var("POSTRENDER_TOOL_CATALOG").ok().map(PathBuf::from)
+    std::env::var("POSTRENDER_TOOL_CATALOG")
+        .ok()
+        .map(PathBuf::from)
 }
 
 fn builtin() -> Vec<ToolEntry> {
     vec![
-        ToolEntry { name: "read_file".into(), summary: "读取工作区文件内容".into(), tags: vec!["fs".into()], schema: serde_json::json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}), kind: "builtin".into() },
-        ToolEntry { name: "write_file".into(), summary: "写入工作区文件".into(), tags: vec!["fs".into()], schema: serde_json::json!({"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}), kind: "builtin".into() },
-        ToolEntry { name: "run_cmd".into(), summary: "在沙箱运行命令".into(), tags: vec!["exec".into()], schema: serde_json::json!({"type":"object","properties":{"cmd":{"type":"string"}},"required":["cmd"]}), kind: "builtin".into() },
-        ToolEntry { name: "web_search".into(), summary: "联网检索".into(), tags: vec!["net".into()], schema: serde_json::json!({"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}), kind: "builtin".into() },
-        ToolEntry { name: "expand".into(), summary: "按 ref 取链库原文片段（记日志）".into(), tags: vec!["chain".into()], schema: serde_json::json!({"type":"object","properties":{"ref":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["ref"]}), kind: "builtin".into() },
+        ToolEntry {
+            name: "read_file".into(),
+            summary: "读取工作区文件内容".into(),
+            tags: vec!["fs".into()],
+            schema: serde_json::json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}),
+            kind: "builtin".into(),
+        },
+        ToolEntry {
+            name: "write_file".into(),
+            summary: "写入工作区文件".into(),
+            tags: vec!["fs".into()],
+            schema: serde_json::json!({"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}),
+            kind: "builtin".into(),
+        },
+        ToolEntry {
+            name: "run_cmd".into(),
+            summary: "在沙箱运行命令".into(),
+            tags: vec!["exec".into()],
+            schema: serde_json::json!({"type":"object","properties":{"cmd":{"type":"string"}},"required":["cmd"]}),
+            kind: "builtin".into(),
+        },
+        ToolEntry {
+            name: "web_search".into(),
+            summary: "联网检索".into(),
+            tags: vec!["net".into()],
+            schema: serde_json::json!({"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}),
+            kind: "builtin".into(),
+        },
+        ToolEntry {
+            name: "expand".into(),
+            summary: "按 ref 取链库原文片段（记日志）".into(),
+            tags: vec!["chain".into()],
+            schema: serde_json::json!({"type":"object","properties":{"ref":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["ref"]}),
+            kind: "builtin".into(),
+        },
     ]
 }
 
 fn keep_filter() -> Vec<String> {
     std::env::var("POSTRENDER_TOOLS_KEEP")
         .ok()
-        .map(|s| s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect())
+        .map(|s| {
+            s.split(',')
+                .map(|x| x.trim().to_string())
+                .filter(|x| !x.is_empty())
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -48,7 +85,10 @@ pub fn catalog() -> Vec<ToolEntry> {
                 loaded = true;
             } else if let Ok(x) = serde_json::from_str::<serde_json::Value>(&s) {
                 if let Some(arr) = x.get("tools").and_then(|t| t.as_array()) {
-                    v = arr.iter().filter_map(|e| serde_json::from_value::<ToolEntry>(e.clone()).ok()).collect();
+                    v = arr
+                        .iter()
+                        .filter_map(|e| serde_json::from_value::<ToolEntry>(e.clone()).ok())
+                        .collect();
                     loaded = true;
                 }
             }
@@ -68,7 +108,11 @@ pub fn catalog() -> Vec<ToolEntry> {
 pub fn slim_desc(s: &str) -> String {
     let first = s.split(['。', '\n']).next().unwrap_or(s).trim();
     let t: String = first.chars().take(120).collect();
-    if t.is_empty() { s.chars().take(120).collect() } else { t }
+    if t.is_empty() {
+        s.chars().take(120).collect()
+    } else {
+        t
+    }
 }
 
 /// 递归去掉 schema 冗余键（examples / $comment / title / default），保留类型/枚举。
@@ -96,7 +140,12 @@ pub fn slim_schema(v: &mut serde_json::Value) {
 pub fn render() -> String {
     let mut s = String::from("工具目录（完整 schema 用 load_tool(name) 按需加载）：\n");
     for t in catalog() {
-        s.push_str(&format!("- {} — {} [{}]\n", t.name, slim_desc(&t.summary), t.tags.join(",")));
+        s.push_str(&format!(
+            "- {} — {} [{}]\n",
+            t.name,
+            slim_desc(&t.summary),
+            t.tags.join(",")
+        ));
     }
     s
 }
@@ -132,4 +181,3 @@ pub fn shape_result(v: &serde_json::Value, keep_keys: &[String], max_chars: usiz
         s
     }
 }
-

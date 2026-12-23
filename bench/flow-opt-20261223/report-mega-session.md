@@ -1,7 +1,7 @@
 # 500K 级大会话注入实测：还能不能省
 
 日期：2026-12-23  
-数据源：真实 `session046` 的 324 个 user/assistant 轮次，复制 2 份并加副本前缀，形成 **648 轮 / 733,632 字符**的大会话（避免完全重复被 deconstruct 去重）。  
+数据源：本地真实 DSH 会话（session id 已隐去）的 324 个 user/assistant 轮次，复制 2 份并加副本前缀，形成 **648 轮 / 733,632 字符**的大会话（避免完全重复被 deconstruct 去重）。  
 模型：DeepSeek V4.1 Flash（`deepseek-flash`，reasoning_effort=low，max_tokens=2048）  
 方法：在 300/500/647 轮处做 Control（完整真实历史） vs Workbench（稳定前缀 system + 动态尾 user）。
 
