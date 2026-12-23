@@ -1,0 +1,74 @@
+{
+  "pricing": {
+    "idle": {
+      "cache_hit": 0.02,
+      "cache_miss": 1.0,
+      "output": 4.0
+    },
+    "peak": {
+      "cache_hit": 0.04,
+      "cache_miss": 2.0,
+      "output": 8.0
+    }
+  },
+  "cases": {
+    "100_control": {
+      "prompt_tokens": 3888.4,
+      "cached_tokens": 3712.0,
+      "cache_ratio": 0.955,
+      "idle_input_yuan": 0.00025064,
+      "peak_input_yuan": 0.00050128
+    },
+    "100_workbench": {
+      "prompt_tokens": 735.1,
+      "cached_tokens": 298.7,
+      "cache_ratio": 0.406,
+      "idle_input_yuan": 0.00044237,
+      "peak_input_yuan": 0.00088475
+    },
+    "100_adaptive": {
+      "prompt_tokens": 1107.2,
+      "cached_tokens": 810.7,
+      "cache_ratio": 0.732,
+      "idle_input_yuan": 0.00031271,
+      "peak_input_yuan": 0.00062543
+    },
+    "100_snapshot": {
+      "prompt_tokens": 1027.1,
+      "cached_tokens": 482.1,
+      "cache_ratio": 0.469,
+      "idle_input_yuan": 0.00055464,
+      "peak_input_yuan": 0.00110928
+    },
+    "200_control": {
+      "prompt_tokens": 7688.4,
+      "cached_tokens": 7551.4,
+      "cache_ratio": 0.982,
+      "idle_input_yuan": 0.00028803,
+      "peak_input_yuan": 0.00057606
+    },
+    "200_workbench": {
+      "prompt_tokens": 735.1,
+      "cached_tokens": 128.0,
+      "cache_ratio": 0.174,
+      "idle_input_yuan": 0.00060966,
+      "peak_input_yuan": 0.00121932
+    },
+    "200_adaptive": {
+      "prompt_tokens": 1107.2,
+      "cached_tokens": 810.7,
+      "cache_ratio": 0.732,
+      "idle_input_yuan": 0.00031271,
+      "peak_input_yuan": 0.00062543
+    },
+    "200_snapshot": {
+      "prompt_tokens": 1027.1,
+      "cached_tokens": 482.1,
+      "cache_ratio": 0.469,
+      "idle_input_yuan": 0.00055464,
+      "peak_input_yuan": 0.00110928
+    }
+  },
+  "break_even_cache_price_fraction_100": 0.0762,
+  "break_even_cache_price_fraction_200": 0.0633
+}
