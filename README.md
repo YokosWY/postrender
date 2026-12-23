@@ -92,7 +92,7 @@ MCP 工具：`postrender_context`（注入工作台）、`postrender_fold`（窗
 
 ## 流程优化 bench
 
-`bench/flow-opt-20261223/`：200/400 轮长会话增长、12k 单元性能、5 条硬约束召回、8 题质量回归；`bench.py` 产结果，`check.py` 做门槛（回归即非 0）。第二轮封存/并发 bench 见 `bench_v2.py`、`bench_concurrency.py`、`check_v2.py`；第三轮 auto-seal/并发/模型解构见 `bench_v3.py`、`report-v3.md`；A/B 对照见 `ab_test.py`、`report-ab.md`；第四轮缓存友好注入见 `report-v4.md`；第五轮去重+本模型 A/B 见 `report-v5.md`；第六轮真实分段 A/B（选整体最优）见 `ab_realistic.py`、`report-v6.md`；全局词元/金额成本见 `cost_model.py`、`report-cost.md`；真实 324 轮大会话见 `ab_real_session.py`、`report-real-session.md`；本模型 DeepSeek 实测见 `report-deepseek.md`。报告汇总：`report.md` / `report-v2.md` / `report-v3.md` / `report-v4.md` / `report-v5.md` / `report-v6.md` / `report-cost.md` / `report-real-session.md`。
+`bench/flow-opt-20261223/`：200/400 轮长会话增长、12k 单元性能、5 条硬约束召回、8 题质量回归；`bench.py` 产结果，`check.py` 做门槛（回归即非 0）。第二轮封存/并发 bench 见 `bench_v2.py`、`bench_concurrency.py`、`check_v2.py`；第三轮 auto-seal/并发/模型解构见 `bench_v3.py`、`report-v3.md`；A/B 对照见 `ab_test.py`、`report-ab.md`；第四轮缓存友好注入见 `report-v4.md`；第五轮去重+本模型 A/B 见 `report-v5.md`；第六轮真实分段 A/B（选整体最优）见 `ab_realistic.py`、`report-v6.md`；全局词元/金额成本见 `cost_model.py`、`report-cost.md`；真实 324 轮大会话见 `ab_real_session.py`、`report-real-session.md`；500K 级大会话见 `report-mega-session.md`；本模型 DeepSeek 实测见 `report-deepseek.md`。报告汇总：`report.md` / `report-v2.md` / `report-v3.md` / `report-v4.md` / `report-v5.md` / `report-v6.md` / `report-cost.md` / `report-real-session.md` / `report-mega-session.md`。
 
 ## 数据布局
 

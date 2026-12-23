@@ -56,7 +56,7 @@ cost = miss_tokens × 1 + cached_tokens × 0.02 + output_tokens × 4   # 空闲�
 
 即：**全局最优不是固定用哪一个，而是按 cache heat 路由**；cache-hot 时原对照更便宜，cache-cold/超窗时 Workbench 才真正省钱。
 
-真实 04632603 大会话验证（324 轮、362,928 字符）见 `report-real-session.md`：Workbench token -97.3%、延迟 -33.5%；按路由选 Control/Workbench 后总输入成本比全用 Control 低 32.7%。
+真实 04632603 大会话验证（324 轮、362,928 字符）见 `report-real-session.md`：Workbench token -97.3%、延迟 -33.5%；按路由选 Control/Workbench 后总输入成本比全用 Control 低 32.7%。500K 级（648 轮 / 733,632 字符）验证见 `report-mega-session.md`：token -98.9%、延迟 -70.4%、输入成本约 57.7× 更低。
 
 ### 3. Checkpoint Snapshot（缓存冷时用）
 

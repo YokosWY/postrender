@@ -76,9 +76,22 @@ def rows_from_session(path):
 
 
 def main():
-    rows = rows_from_session(SRC)
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--scale", type=int, default=1)
+    ap.add_argument("--points", default="")
+    ap.add_argument("--out", default="results-v6/ab-real-session.json")
+    args = ap.parse_args()
+    base_rows = rows_from_session(SRC)
+    rows = []
+    for k in range(max(1, args.scale)):
+        for r in base_rows:
+            rows.append({"user": f"[副本{k}] {r['user']}", "assistant": f"[副本{k}] {r['assistant']}"})
     print("real rows", len(rows), "chars", sum(len(r["user"]) + len(r["assistant"]) for r in rows), flush=True)
-    points = [100, 200, len(rows) - 1]
+    if args.points:
+        points = [int(x) for x in args.points.split(",") if x.strip()]
+    else:
+        points = [100, 200, len(rows) - 1]
     p, d = start(); results = []
     try:
         built = 0
@@ -112,7 +125,8 @@ def main():
                "control_cached": mean([r["control"] for r in results], "cached_tokens"),
                "treat_cached": mean([r["treat"] for r in results], "cached_tokens"),
                "rows_out": results}
-    out = BASE / "bench" / "flow-opt-20261223" / "results-v6" / "ab-real-session.json"
+    out = BASE / "bench" / "flow-opt-20261223" / args.out
+    out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps({k: v for k, v in summary.items() if k != "rows_out"}, ensure_ascii=False, indent=2))
 

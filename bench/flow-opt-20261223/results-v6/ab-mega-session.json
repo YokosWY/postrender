@@ -1,0 +1,70 @@
+{
+  "rows": 648,
+  "points": [
+    300,
+    500,
+    647
+  ],
+  "control_tokens": 311321,
+  "treat_tokens": 3447.3,
+  "control_latency": 4555.7,
+  "treat_latency": 1347.7,
+  "control_cached": 176341.3,
+  "treat_cached": 1066.7,
+  "rows_out": [
+    {
+      "round": 300,
+      "query": "[副本0] 都做完\n对了，驿呈核心是提高注入质量，W这种硬性约束我认有时会导致质量降低",
+      "control": {
+        "text": "已完成，关键值：\n\n**核心变更（去掉 W 硬性截断）**\n- `POSTRENDER_CTX_BUDGET` 改为**软预算**（默认 4000）：不再头部截断，改为按评分排序装填（constraint 锚点 → 近期保底 → 高分单元 → 段卡）；超时从低分项删起，锚点永不被截\n- 新增 `POSTRENDER_CTX_BUDGET_HARD=1` 可选硬顶（默认关）\n\n**分层装填 + 自动 expand + 探针**\n- `brief2::reconstruct_scored`：约束/决策/未决/近期/相关单元/段卡带分排序装填\n- 自动 expand：命中段卡且模型未展开时，按 `POSTRENDER_AUTO_EXPAND=1`（默认开）取 top-1 段原文注入尾部\n- 探针：`POSTRENDER_PROBE=1` 时每 N 轮抽检 constraint/open/needle 是否在工作台，缺则写 `probe.miss` 事件并自动扩 W（一次性 +50%）\n- 新增测试 3 条，`cargo test --offline` **47 passed**；`postrender` 已推 GitHub commit `b23f359`→`c9e1f04`（`feat: soft budget + scored fill + auto-expand + recall probe`）；本机 exe 同步 PATH；serve 重启健康",
+        "latency_ms": 7526.9,
+        "prompt_tokens": 196038,
+        "cached_tokens": 0
+      },
+      "treat": {
+        "text": "- 核心原则：注入质量优先，W 仅作软预算，不做硬截断\n- 装填顺序：逐字约束 > 最近原文 > 高分单元 > 段卡\n- 近期原文保底：4 条（含 assistant/tool 结果）\n- 默认软预算：2000 字符/token；超预算优先降段卡/低分单元，不砍约束与近期\n- 自动展开：命中段卡时按需取回原文\n- 探针监控：约束召回 + needle 事实召回，抽样在线检测\n- 质量阈值：约束召回不得下降；needle 召回下降则自动扩 W / 提高 k\n- W 下限保护：约 500–1000 tokens，低于则停止压缩\n- 结果：分层 W + 近期保底 + 检索兜底 + 探针监控全部落地",
+        "latency_ms": 2275.4,
+        "prompt_tokens": 3509,
+        "cached_tokens": 640
+      },
+      "control_chars": 357311,
+      "treat_chars": 3857
+    },
+    {
+      "round": 500,
+      "query": "[副本1] 你是不是忘了我刚才说的什么了",
+      "control": {
+        "text": "你说的是：**“你自己递归优化，不用给我审核/不要我看，我只要最后的结果”**。我刚才又把“仍未做”列回给你了，等于没照做。",
+        "latency_ms": 2267.4,
+        "prompt_tokens": 333137,
+        "cached_tokens": 195968
+      },
+      "treat": {
+        "text": "记得：你要我自己递归优化、能借鉴的借鉴改良，让驿呈全面胜出，不要给你看、全部我自己做。",
+        "latency_ms": 729.5,
+        "prompt_tokens": 4060,
+        "cached_tokens": 1280
+      },
+      "control_chars": 600171,
+      "treat_chars": 3803
+    },
+    {
+      "round": 647,
+      "query": "[副本1] 我好像找到驿呈的问题，他会导致会话调用工具明显变多",
+      "control": {
+        "text": "关键值：**根因=驿呈改写 messages 时破坏了 assistant.tool_calls ↔ tool 结果的配对/近期工具上下文，模型误判任务未完成→重复调用工具。**  \n止血：**保持驿呈停用**。  \n修复：**只折叠旧历史；tool_calls/tool 结果原样保留且配对；最近 N 轮工具往返不注入工作台。**  \n验证：**工具调用次数、重复调用率、任务完成率、token。**",
+        "latency_ms": 3872.8,
+        "prompt_tokens": 404788,
+        "cached_tokens": 333056
+      },
+      "treat": {
+        "text": "关键值：已记录假设——驿呈会使会话工具调用明显增多（待验证，不影响当前停用状态）。",
+        "latency_ms": 1038.3,
+        "prompt_tokens": 2773,
+        "cached_tokens": 1280
+      },
+      "control_chars": 738640,
+      "treat_chars": 3984
+    }
+  ]
+}
