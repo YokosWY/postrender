@@ -112,6 +112,18 @@ function usageOf(u) {
   return { input, cached, ratio: cached / input };
 }
 
+/** 成本路由判定：缓存命中率高且历史不太长 → 走全量历史。 */
+export function shouldBypassUsage(usage, historyChars, config = {}) {
+  if (!usage) return false;
+  const input = Number(usage.inputTokens ?? usage.input ?? usage.prompt_tokens ?? 0);
+  const cached = Number(usage.cacheReadTokens ?? usage.cached ?? usage.prompt_cache_hit_tokens
+    ?? (usage.prompt_tokens_details && usage.prompt_tokens_details.cached_tokens) ?? 0);
+  if (!(input > 0)) return false;
+  const maxChars = Number(config.bypassHistoryChars ?? 20000);
+  const minRatio = Number(config.cacheHotRatio ?? 0.85);
+  return historyChars <= maxChars && cached / input >= minRatio;
+}
+
 /** 由 ctx 构造新 messages：稳定前缀进 system（缓存友好），动态尾并入当前 user。 */
 export function buildMessages(options, ctxText, keepRecentArg = 6) {
   const msgs = Array.isArray(options.messages) ? options.messages : [];
@@ -214,12 +226,7 @@ export function apply(ctx, config = {}) {
   /** 成本路由：上轮缓存命中率高且历史不算太长时，保留全量历史，不用工作台。 */
   function shouldBypassForCost(msgs, sid) {
     if (config.costRouter === false || config.costRouter === "off") return false;
-    const u = lastUsage.get(sid);
-    if (!u) return false;
-    const maxChars = Number(config.bypassHistoryChars ?? 20000);
-    const minRatio = Number(config.cacheHotRatio ?? 0.85);
-    if (historyText(msgs).length > maxChars) return false;
-    return u.ratio >= minRatio;
+    return shouldBypassUsage(lastUsage.get(sid), historyText(msgs).length, config);
   }
 
   /** 取会话当前 messages 的工作台上下文（失败返回空串）。同一用户轮只 render 一次。 */
