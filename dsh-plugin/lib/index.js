@@ -85,6 +85,33 @@ export function splitCtx(ctx) {
   return { prefix: String(ctx).slice(0, cut).trimEnd(), tail: String(ctx).slice(cut) };
 }
 
+/** 取历史消息的全部文本（user/assistant/tool），用于成本路由的长度估算。 */
+function historyText(messages) {
+  if (!Array.isArray(messages)) return "";
+  const parts = [];
+  for (const m of messages) {
+    const c = m?.content;
+    if (typeof c === "string") parts.push(c);
+    else if (Array.isArray(c)) {
+      for (const b of c) {
+        if (b && typeof b.text === "string" && (b.type === "text" || b.type === "tool-result")) parts.push(b.text);
+        else if (typeof b === "string") parts.push(b);
+      }
+    }
+  }
+  return parts.join("\n");
+}
+
+/** 从 DSH TokenUsage 里取输入与缓存命中。 */
+function usageOf(u) {
+  if (!u) return null;
+  const input = Number(u.inputTokens ?? u.prompt_tokens ?? u.promptTokens ?? 0);
+  const cached = Number(u.cacheReadTokens ?? u.prompt_cache_hit_tokens
+    ?? (u.prompt_tokens_details && u.prompt_tokens_details.cached_tokens) ?? 0);
+  if (!(input > 0)) return null;
+  return { input, cached, ratio: cached / input };
+}
+
 /** 由 ctx 构造新 messages：稳定前缀进 system（缓存友好），动态尾并入当前 user。 */
 export function buildMessages(options, ctxText, keepRecentArg = 6) {
   const msgs = Array.isArray(options.messages) ? options.messages : [];
@@ -124,6 +151,26 @@ export function buildMessages(options, ctxText, keepRecentArg = 6) {
 export function apply(ctx, config = {}) {
   const stateDir = String(config.stateDir ?? path.join(config.cwd || process.cwd(), "out", "render"));
   const renderCache = new Map(); // sid + last user id/text hash -> {ctx, at}；同一用户轮的工具循环复用
+  const lastUsage = new Map(); // sid -> {input, cached, ratio}
+  const recordUsage = (sid, usage) => {
+    const u = usageOf(usage);
+    if (!sid || !u) return;
+    lastUsage.set(sid, u);
+    govLog("usage input=" + u.input + " cached=" + u.cached + " ratio=" + u.ratio.toFixed(3));
+  };
+  const watchUsage = (sid, result) => {
+    if (!result) return result;
+    if (typeof result[Symbol.asyncIterator] === "function") {
+      return (async function* () {
+        for await (const chunk of result) {
+          if (chunk?.type === "usage") recordUsage(sid, chunk.usage);
+          yield chunk;
+        }
+      })();
+    }
+    if (typeof result.then === "function") return result.then((r) => watchUsage(sid, r));
+    return result;
+  };
   const govLog = (m) => {
     try { fs.mkdirSync(stateDir, { recursive: true }); fs.appendFileSync(path.join(stateDir, ".gov.log"), new Date().toISOString() + " " + m + "\n"); } catch {}
   };
@@ -164,6 +211,17 @@ export function apply(ctx, config = {}) {
     return "";
   }
 
+  /** 成本路由：上轮缓存命中率高且历史不算太长时，保留全量历史，不用工作台。 */
+  function shouldBypassForCost(msgs, sid) {
+    if (config.costRouter === false || config.costRouter === "off") return false;
+    const u = lastUsage.get(sid);
+    if (!u) return false;
+    const maxChars = Number(config.bypassHistoryChars ?? 20000);
+    const minRatio = Number(config.cacheHotRatio ?? 0.85);
+    if (historyText(msgs).length > maxChars) return false;
+    return u.ratio >= minRatio;
+  }
+
   /** 取会话当前 messages 的工作台上下文（失败返回空串）。同一用户轮只 render 一次。 */
   function buildContextFor(options) {
     const raw = lastUserText(options?.messages);
@@ -171,6 +229,11 @@ export function apply(ctx, config = {}) {
     const sid = String(options?.sessionId ?? "");
     if (!sid) return "";
     const msgs = Array.isArray(options.messages) ? options.messages : [];
+    if (shouldBypassForCost(msgs, sid)) {
+      const u = lastUsage.get(sid);
+      govLog("cost bypass chain=" + sid + " ratio=" + (u ? u.ratio.toFixed(3) : "?") + " chars=" + historyText(msgs).length);
+      return "";
+    }
     const cacheKey = renderCacheKey(options);
     const cached = renderCache.get(cacheKey);
     if (cached && Date.now() - cached.at < 300000) {
@@ -224,18 +287,19 @@ export function apply(ctx, config = {}) {
         if (t.__postrenderWrapped) continue;
         const orig = t.stream;
         t.stream = function (options, ...rest) {
+          const sid = String(options?.sessionId ?? "");
           try {
             const purpose = options?.purpose;
             if (purpose !== "compaction" && purpose !== "session-title" && options?.__postrenderRewritten !== true) {
               const ctxText = buildContextFor(options);
               if (ctxText) {
                 const newOpts = { ...options, messages: buildMessages(options, ctxText, config.keepRecent), __postrenderRewritten: true };
-                govLog("wrap chain=" + String(options?.sessionId ?? "") + " ctxlen=" + ctxText.length);
-                return orig.call(this, newOpts, ...rest);
+                govLog("wrap chain=" + sid + " ctxlen=" + ctxText.length);
+                return watchUsage(sid, orig.call(this, newOpts, ...rest));
               }
             }
           } catch (e) { govLog("wrap error " + String(e).slice(0, 160)); }
-          return orig.call(this, options, ...rest);
+          return watchUsage(sid, orig.call(this, options, ...rest));
         };
         try { Object.defineProperty(t, "__postrenderWrapped", { value: true, configurable: true }); } catch {}
         patched++;
@@ -250,18 +314,19 @@ export function apply(ctx, config = {}) {
             if (res && typeof res.stream === "function") {
               const origPreparedStream = res.stream;
               return { ...res, stream: (options) => {
+                const sid = String(options?.sessionId ?? "");
                 try {
                   const purpose = options?.purpose;
                   if (purpose !== "compaction" && purpose !== "session-title" && options?.__postrenderRewritten !== true) {
                     const ctxText = buildContextFor(options);
                     if (ctxText) {
                       const newOpts = { ...options, messages: buildMessages(options, ctxText, config.keepRecent), __postrenderRewritten: true };
-                      govLog("wrap chain=" + String(options?.sessionId ?? "") + " ctxlen=" + ctxText.length);
-                      return origPreparedStream(newOpts);
+                      govLog("wrap chain=" + sid + " ctxlen=" + ctxText.length);
+                      return watchUsage(sid, origPreparedStream(newOpts));
                     }
                   }
                 } catch (e) { govLog("wrap error " + String(e).slice(0, 160)); }
-                return origPreparedStream(options);
+                return watchUsage(sid, origPreparedStream(options));
               }};
             }
           } catch (e) { govLog("prepare wrap error " + String(e).slice(0, 160)); }

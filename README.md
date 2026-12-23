@@ -87,6 +87,7 @@ MCP 工具：`postrender_context`（注入工作台）、`postrender_fold`（窗
 - 解构只吃 assistant 的 `text` 块：`reasoning` / `tool-call` / `tool-result` 一律不落为意义单元，避免历史推理和“待执行工具”片段回注后诱发重复工具调用。
 - 旧数据可用 `postrender sanitize all` 清理（内部块 artifact 标 `invalid`，原文保留可审计）。
 - 同一用户轮只重构一次：工具循环复用缓存的工作台，不每一步重新 `/render`；工作台并入当前 user 消息，不新增一条“用户指令”。
+- `costRouter` 默认开启：上轮 `cacheReadTokens / inputTokens >= 0.85` 且历史 ≤20000 字符时，直接走全量历史，避免为省 token 反而多花钱；`costRouter:false` 可关闭。
 - 默认工作台预算 4000 字；追求低延迟可设 `POSTRENDER_CTX_BUDGET=2500`，并把 `POSTRENDER_FACT_INDEX_MAX` 降到 10–15。
 
 ## 流程优化 bench

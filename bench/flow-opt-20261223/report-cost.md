@@ -37,6 +37,25 @@ cost = miss_tokens × 1 + cached_tokens × 0.02 + output_tokens × 4   # 空闲�
 
 这是“全局总金额”最优的第一机制：**缓存热时用全量历史，缓存冷/超窗时才压缩**。
 
+### 2.1 已落地：插件 `costRouter`
+
+`dsh-plugin/lib/index.js` 已实现：
+
+- 从 `llm.stream` 的 `usage` chunk 读取 `inputTokens` / `cacheReadTokens`（兼容 `prompt_cache_hit_tokens`）。
+- 下一轮若 `cacheReadTokens / inputTokens >= cacheHotRatio`（默认 0.85）且历史 ≤ `bypassHistoryChars`（默认 20000 字符），**直接返回空 ctx，走全量历史**。
+- 否则走 Workbench；`costRouter:false` 可关闭。
+
+两种缓存状态下的实际成本：
+
+| 场景 | Control | Workbench | Router 选择 |
+|---|---:|---:|---|
+| 100 轮 cache-hot | 0.0002506 元 | 0.0004424 元 | **Control** |
+| 100 轮 cache-cold | 0.0038884 元 | 0.0007351 元 | **Workbench（省 5.29×）** |
+| 200 轮 cache-hot | 0.0002880 元 | 0.0006097 元 | **Control** |
+| 200 轮 cache-cold | 0.0076884 元 | 0.0007351 元 | **Workbench（省 10.46×）** |
+
+即：**全局最优不是固定用哪一个，而是按 cache heat 路由**；cache-hot 时原对照更便宜，cache-cold/超窗时 Workbench 才真正省钱。
+
 ### 3. Checkpoint Snapshot（缓存冷时用）
 
 当前 Workbench 缓存率只有 17%–41%，要赢需要 ≥62%–67% 的缓存率。做法：

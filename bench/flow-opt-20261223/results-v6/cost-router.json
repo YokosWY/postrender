@@ -1,0 +1,28 @@
+{
+  "100": {
+    "cache_hot": {
+      "control": 0.0002506400000000001,
+      "workbench": 0.00044237400000000004,
+      "choose": "control"
+    },
+    "cache_cold": {
+      "control": 0.0038884,
+      "workbench": 0.0007351,
+      "choose": "workbench"
+    },
+    "cold_saving_x": 5.29
+  },
+  "200": {
+    "cache_hot": {
+      "control": 0.00028802799999999996,
+      "workbench": 0.00060966,
+      "choose": "control"
+    },
+    "cache_cold": {
+      "control": 0.0076884,
+      "workbench": 0.0007351,
+      "choose": "workbench"
+    },
+    "cold_saving_x": 10.46
+  }
+}
