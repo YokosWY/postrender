@@ -1,0 +1,301 @@
+{
+  "provider": "deepseek",
+  "model": "deepseek-flash",
+  "queries": 11,
+  "control_avg_prompt_tokens": 3888.4,
+  "treat_avg_prompt_tokens": 735.1,
+  "control_avg_latency_ms": 934.2,
+  "treat_avg_latency_ms": 946.1,
+  "control_cached_tokens": 3712,
+  "treat_cached_tokens": 256,
+  "control_correct": 11,
+  "treat_correct": 11,
+  "control_errors": 0,
+  "treat_errors": 0,
+  "normal_control_correct": 8,
+  "normal_treat_correct": 8,
+  "stress_control_correct": 3,
+  "stress_treat_correct": 3,
+  "control_ctx_chars": 5903,
+  "treat_ctx_chars_avg": 900.7,
+  "rows": [
+    {
+      "query": "预算上限是多少？",
+      "expected": [
+        "4000"
+      ],
+      "kind": "normal",
+      "control": {
+        "text": "4000字",
+        "latency_ms": 952.1,
+        "prompt_tokens": 3884,
+        "cached_tokens": 3712,
+        "completion_tokens": 66,
+        "correct": true
+      },
+      "treat": {
+        "text": "4000字",
+        "latency_ms": 693.7,
+        "prompt_tokens": 723,
+        "cached_tokens": 256,
+        "completion_tokens": 40,
+        "correct": true
+      },
+      "ctx_chars": 893
+    },
+    {
+      "query": "必须在哪里运行？",
+      "expected": [
+        "本地"
+      ],
+      "kind": "normal",
+      "control": {
+        "text": "本地",
+        "latency_ms": 847.5,
+        "prompt_tokens": 3884,
+        "cached_tokens": 3712,
+        "completion_tokens": 45,
+        "correct": true
+      },
+      "treat": {
+        "text": "本地",
+        "latency_ms": 593.1,
+        "prompt_tokens": 738,
+        "cached_tokens": 256,
+        "completion_tokens": 39,
+        "correct": true
+      },
+      "ctx_chars": 903
+    },
+    {
+      "query": "能不能调用云端模型？",
+      "expected": [
+        "不得",
+        "不能",
+        "不调用"
+      ],
+      "kind": "normal",
+      "control": {
+        "text": "不能。",
+        "latency_ms": 1073.9,
+        "prompt_tokens": 3885,
+        "cached_tokens": 3712,
+        "completion_tokens": 72,
+        "correct": true
+      },
+      "treat": {
+        "text": "不能。",
+        "latency_ms": 654.3,
+        "prompt_tokens": 715,
+        "cached_tokens": 256,
+        "completion_tokens": 27,
+        "correct": true
+      },
+      "ctx_chars": 869
+    },
+    {
+      "query": "锚点会被封存吗？",
+      "expected": [
+        "永不封存",
+        "不会"
+      ],
+      "kind": "normal",
+      "control": {
+        "text": "不会",
+        "latency_ms": 1319.1,
+        "prompt_tokens": 3887,
+        "cached_tokens": 3712,
+        "completion_tokens": 73,
+        "correct": true
+      },
+      "treat": {
+        "text": "不会",
+        "latency_ms": 801.8,
+        "prompt_tokens": 729,
+        "cached_tokens": 256,
+        "completion_tokens": 49,
+        "correct": true
+      },
+      "ctx_chars": 909
+    },
+    {
+      "query": "第 50 轮的记录值是多少？",
+      "expected": [
+        "值50",
+        "50"
+      ],
+      "kind": "normal",
+      "control": {
+        "text": "值50",
+        "latency_ms": 799.8,
+        "prompt_tokens": 3889,
+        "cached_tokens": 3712,
+        "completion_tokens": 43,
+        "correct": true
+      },
+      "treat": {
+        "text": "值50",
+        "latency_ms": 946.7,
+        "prompt_tokens": 734,
+        "cached_tokens": 256,
+        "completion_tokens": 71,
+        "correct": true
+      },
+      "ctx_chars": 904
+    },
+    {
+      "query": "第 90 轮的记录值是多少？",
+      "expected": [
+        "值90",
+        "90"
+      ],
+      "kind": "normal",
+      "control": {
+        "text": "值90",
+        "latency_ms": 734.0,
+        "prompt_tokens": 3889,
+        "cached_tokens": 3712,
+        "completion_tokens": 34,
+        "correct": true
+      },
+      "treat": {
+        "text": "值90",
+        "latency_ms": 1121.8,
+        "prompt_tokens": 734,
+        "cached_tokens": 256,
+        "completion_tokens": 90,
+        "correct": true
+      },
+      "ctx_chars": 905
+    },
+    {
+      "query": "最早的任务是什么？",
+      "expected": [
+        "任务1",
+        "任务 1",
+        "1"
+      ],
+      "kind": "normal",
+      "control": {
+        "text": "任务1",
+        "latency_ms": 949.3,
+        "prompt_tokens": 3884,
+        "cached_tokens": 3712,
+        "completion_tokens": 81,
+        "correct": true
+      },
+      "treat": {
+        "text": "任务1",
+        "latency_ms": 1220.7,
+        "prompt_tokens": 725,
+        "cached_tokens": 256,
+        "completion_tokens": 117,
+        "correct": true
+      },
+      "ctx_chars": 869
+    },
+    {
+      "query": "第 100 轮做了什么？",
+      "expected": [
+        "任务100",
+        "任务 100",
+        "100"
+      ],
+      "kind": "normal",
+      "control": {
+        "text": "记录100=值100",
+        "latency_ms": 755.6,
+        "prompt_tokens": 3887,
+        "cached_tokens": 3712,
+        "completion_tokens": 70,
+        "correct": true
+      },
+      "treat": {
+        "text": "记录100=值100，第100项检查通过。",
+        "latency_ms": 1543.8,
+        "prompt_tokens": 732,
+        "cached_tokens": 256,
+        "completion_tokens": 162,
+        "correct": true
+      },
+      "ctx_chars": 911
+    },
+    {
+      "query": "第 1、2、3 轮的记录值分别是什么？",
+      "expected": [
+        "值1",
+        "值2",
+        "值3"
+      ],
+      "kind": "stress",
+      "control": {
+        "text": "值1、值2、值3",
+        "latency_ms": 914.9,
+        "prompt_tokens": 3894,
+        "cached_tokens": 3712,
+        "completion_tokens": 102,
+        "correct": true
+      },
+      "treat": {
+        "text": "值1、值2、值3",
+        "latency_ms": 1105.8,
+        "prompt_tokens": 766,
+        "cached_tokens": 256,
+        "completion_tokens": 140,
+        "correct": true
+      },
+      "ctx_chars": 924
+    },
+    {
+      "query": "第 10、20、30 轮的记录值分别是什么？",
+      "expected": [
+        "值10",
+        "值20",
+        "值30"
+      ],
+      "kind": "stress",
+      "control": {
+        "text": "值10、值20、值30",
+        "latency_ms": 1053.7,
+        "prompt_tokens": 3894,
+        "cached_tokens": 3712,
+        "completion_tokens": 81,
+        "correct": true
+      },
+      "treat": {
+        "text": "值10、值20、值30",
+        "latency_ms": 881.7,
+        "prompt_tokens": 746,
+        "cached_tokens": 256,
+        "completion_tokens": 86,
+        "correct": true
+      },
+      "ctx_chars": 917
+    },
+    {
+      "query": "第 1 轮和第 100 轮的记录值分别是多少？",
+      "expected": [
+        "值1",
+        "值100"
+      ],
+      "kind": "stress",
+      "control": {
+        "text": "值1，值100",
+        "latency_ms": 875.8,
+        "prompt_tokens": 3895,
+        "cached_tokens": 3712,
+        "completion_tokens": 53,
+        "correct": true
+      },
+      "treat": {
+        "text": "值1；值100",
+        "latency_ms": 843.3,
+        "prompt_tokens": 744,
+        "cached_tokens": 256,
+        "completion_tokens": 63,
+        "correct": true
+      },
+      "ctx_chars": 904
+    }
+  ]
+}
